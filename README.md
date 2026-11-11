@@ -309,7 +309,7 @@ to a mailbox, or expose only a hand-picked subset of tools.
 
 | Variable | Effect |
 | --- | --- |
-| `IMAP_MCP_READ_ONLY` | When truthy (`1`, `true`, `yes`, `on`), only the safe, read-only tools are registered — searching, reading, listing folders, unread counts, spam analysis. No tool that sends mail, deletes/moves messages, changes flags, or edits accounts is exposed. |
+| `IMAP_MCP_READ_ONLY` | When truthy (`1`, `true`, `yes`, `on`), only the safe, read-only tools are registered — searching, reading, listing folders, unread counts, spam analysis. No tool that sends mail, deletes/moves messages, creates or renames folders, changes flags, or edits accounts is exposed. |
 | `IMAP_MCP_ENABLED_TOOLS` | Comma-separated allowlist of tool names — only these are registered. Names are case-insensitive and the `imap_` prefix is optional (`search_emails` ≡ `imap_search_emails`). When set, it takes precedence over `IMAP_MCP_READ_ONLY`. |
 
 **Example — read-only access:**
@@ -379,6 +379,11 @@ cleanup that should only ever move to Trash). It is off unless set.
 ```json
 "env": { "IMAP_MCP_MOVE_ALLOWED_FOLDERS": "Trash,INBOX" }
 ```
+
+While the variable is set, `imap_rename_folder` refuses any rename where the
+folder, its new name, or the old or new path of a child folder is on the list.
+Otherwise renaming `Trash` away and another folder to `Trash` would get around
+the restriction.
 
 ## Usage
 
@@ -780,6 +785,42 @@ sending, drafts, replies, and forwards.
   - accountId: Account ID
   - folder: Full folder path to create (e.g. "Archives/2026/2026-05" or "INBOX.Archive")
   ```
+
+- **imap_rename_folder**: Rename an existing folder in place with a single IMAP `RENAME`. Messages are not moved, copied or deleted.
+  ```
+  Parameters:
+  - accountId: Account ID
+  - folder: Exact current full path (from imap_list_folders)
+  - newName: New full path, same hierarchy delimiter
+
+  Returns:
+  - oldPath, newPath
+  - renamedChildren: [{ oldPath, newPath }] — child folders move with their
+      parent, so their paths change too ("Projects/Acme" becomes
+      "Clients/Acme"). Derived from the folder list before the rename.
+  - on failure: success: false and a reason — source_not_found,
+      destination_exists, inbox_not_supported, same_name, system_folder,
+      allowlisted_folder, server_refused, source_selected, not_connected
+      (nothing was sent), or outcome_unknown (the connection dropped; check
+      imap_list_folders before retrying)
+  ```
+  The rename never expunges. If the source folder is the one currently open,
+  it is closed first by opening INBOX read-only (EXAMINE), which deselects
+  without deleting anything; a plain IMAP CLOSE would permanently remove
+  messages flagged `\Deleted`.
+  An existing destination is never replaced or merged, and INBOX can't be renamed
+  (or used as the new name), because RFC 3501 gives a rename of INBOX special
+  semantics. On servers that show labels as folders (Proton Mail Bridge
+  `Labels/<name>`), renaming the folder renames the label.
+  System folders (`\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Archive`, `\All`,
+  `\Flagged`, `\Important`) and folders containing one (e.g. `[Gmail]`) are
+  refused with `system_folder`, because other mail clients rely on them. The
+  role comes from the server's folder list; where the server reports none,
+  imapflow may infer it from a common name such as `Sent`, so a personal folder
+  with such a name can be refused too.
+  When `IMAP_MCP_MOVE_ALLOWED_FOLDERS` is set, a rename that would change a
+  listed name is refused with `allowlisted_folder` (see
+  [Restricting move destinations](#restricting-move-destinations)).
 
 - **imap_get_unread_count**: Count unread emails per folder, plus a total.
   The result always includes `complete` (true/false) and `failedFolders`.
