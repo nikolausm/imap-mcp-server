@@ -701,7 +701,11 @@ sending, drafts, replies, and forwards.
   - folder: Full folder path to create (e.g. "Archives/2026/2026-05" or "INBOX.Archive")
   ```
 
-- **imap_get_unread_count**: Count unread emails
+- **imap_get_unread_count**: Count unread emails per folder, plus a total.
+  The result always includes `complete` (true/false) and `failedFolders`.
+  Folders that could not be checked are omitted from `byFolder` (never
+  reported as 0), listed by name in `failedFolders`, and `totalUnread` is
+  then only the subtotal of successfully checked folders.
   ```
   Parameters:
   - accountId: Account ID
