@@ -36,6 +36,18 @@ control**.
   at least one concrete criterion and refuses an empty criteria set, so it can
   never wipe a whole folder by accident.
 
+## Dependency maintenance
+
+Source installations must retain the npm overrides and use the committed lockfile
+with `npm ci`. The HTML parsing chain uses htmlparser2 11 and patched domutils 4.1
+because domutils 3 has no upstream fix for the published document-processing
+denial-of-service advisories. This requires no change to the advertised Node.js
+22.12 minimum. Real MIME/HTML compatibility tests cover text conversion,
+multipart alternatives and inline attachment preservation. No mailbox or
+credential migration is needed. A source-tree dependency fix does not imply that
+a new npm package has been published; registry users must check the published
+release separately.
+
 ## Reporting a vulnerability (responsible disclosure)
 
 If you discover a security issue, please report it **privately** — do not open a
