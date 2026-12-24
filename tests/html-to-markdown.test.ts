@@ -41,6 +41,28 @@ describe('htmlToMarkdown', () => {
     expect(md).not.toContain('invisible');
   });
 
+  it('keeps text that a zero font-size layout wrapper sizes again (MJML)', () => {
+    // Trimmed from mjml 5.4 output for <mj-preview> + <mj-text>.
+    const html = `
+      <div style="display:none;font-size:1px;max-height:0px;opacity:0;overflow:hidden;">PREHEADER</div>
+      <table><tbody><tr><td style="direction:ltr;font-size:0px;padding:20px 0;">
+        <div style="font-size:0px;text-align:left;display:inline-block;width:100%;">
+          <table><tbody><tr><td style="font-size:0px;padding:10px 25px;">
+            <div style="font-family:Helvetica;font-size:13px;line-height:1;">Your order has shipped.</div>
+          </td></tr></tbody></table>
+        </div>
+      </td></tr></tbody></table>`;
+    expect(htmlToMarkdown(html)).toBe('Your order has shipped.');
+  });
+
+  it('still drops a zero-size node whose children stay at size zero, or that is collapsed', () => {
+    const html = `
+      <div style="font-size:0"><span style="font-size:0px">zero child</span></div>
+      <div style="max-height:0;font-size:0"><span style="font-size:12px">collapsed</span></div>
+      <p>Visible body</p>`;
+    expect(htmlToMarkdown(html)).toBe('Visible body');
+  });
+
   it('keeps img alt text (where product names live) and drops the image itself', () => {
     const md = htmlToMarkdown('<img alt="Fitgadgets Chain Wax" src="https://track.example/pixel.gif">');
     expect(md).toContain('Fitgadgets Chain Wax');
