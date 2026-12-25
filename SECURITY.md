@@ -36,18 +36,6 @@ control**.
   at least one concrete criterion and refuses an empty criteria set, so it can
   never wipe a whole folder by accident.
 
-## Dependency maintenance
-
-Source installations must retain the npm overrides and use the committed lockfile
-with `npm ci`. The HTML parsing chain uses htmlparser2 11 and patched domutils 4.1
-because domutils 3 has no upstream fix for the published document-processing
-denial-of-service advisories. This requires no change to the advertised Node.js
-22.12 minimum. Real MIME/HTML compatibility tests cover text conversion,
-multipart alternatives and inline attachment preservation. No mailbox or
-credential migration is needed. A source-tree dependency fix does not imply that
-a new npm package has been published; registry users must check the published
-release separately.
-
 ## Reporting a vulnerability (responsible disclosure)
 
 If you discover a security issue, please report it **privately** — do not open a
@@ -69,3 +57,17 @@ Please include reproduction steps and affected versions in the private report.
 We aim to acknowledge reports promptly, investigate, and ship a fix with a
 coordinated disclosure once a patch is available. Thank you for helping keep
 users safe.
+
+## Dependency maintenance
+
+For source checkouts, use `npm ci` to install the reviewed lockfile. HTML parsing
+uses mailparser 3.15.12, whose upstream package bundles the updated HTML
+dependencies. Keep the real MIME compatibility tests when updating this parser.
+
+Root npm overrides are not inherited by consumers installing this server as a
+dependency. Before publication, build and pack the project, install that tarball
+in a fresh consumer project, and audit the installed dependencies as well as the
+source lockfile. npm audit cannot inspect code bundled inside mailparser; also
+check its dist/vendor/html.packages.json component versions against advisories.
+Passing a source audit alone does not verify npm distribution.
+A source change is not a published npm release.
