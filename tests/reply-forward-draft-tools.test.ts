@@ -134,6 +134,39 @@ describe('Reply/Forward Draft Helpers', () => {
     });
   });
 
+  describe('Deeply nested HTML conversion', () => {
+    // html-to-text's recursive walk overflows the call stack on deeply nested
+    // markup (~2000+ levels), which untrusted email HTML can reach through the
+    // quoting path. limits.maxDepth bounds the walk, mirroring the mitigation
+    // mailparser applies to its own HTML-to-text conversion.
+    it('should complete reply conversion for deeply nested HTML-only email without stack overflow', () => {
+      const deepHtml = '<div>'.repeat(10000) + 'Deep content' + '</div>'.repeat(10000);
+      const base = { ...mockOriginalEmail, headers: { 'content-type': 'text/html' }, textContent: undefined };
+
+      // htmlContent fallback branch (textAsHtml unavailable)
+      const viaHtmlContent = composeReplyBody('My reply', undefined, { ...base, textAsHtml: undefined, htmlContent: deepHtml }, true);
+      expect(viaHtmlContent.text).toContain('My reply');
+      expect(viaHtmlContent.text).toContain('sender@example.com');
+
+      // textAsHtml branch
+      const viaTextAsHtml = composeReplyBody('My reply', undefined, { ...base, textAsHtml: deepHtml, htmlContent: undefined }, true);
+      expect(viaTextAsHtml.text).toContain('My reply');
+    });
+
+    it('should complete forward conversion for deeply nested HTML-only email without stack overflow', () => {
+      const deepHtml = '<div>'.repeat(10000) + 'Deep content' + '</div>'.repeat(10000);
+      const base = { ...mockOriginalEmail, headers: { 'content-type': 'text/html' }, textContent: undefined };
+
+      // htmlContent fallback branch (textAsHtml unavailable)
+      const viaHtmlContent = composeForwardBody('Please see this', undefined, { ...base, textAsHtml: undefined, htmlContent: deepHtml }, true);
+      expect(viaHtmlContent.text).toContain('---------- Forwarded message ----------');
+
+      // textAsHtml branch
+      const viaTextAsHtml = composeForwardBody('Please see this', undefined, { ...base, textAsHtml: deepHtml, htmlContent: undefined }, true);
+      expect(viaTextAsHtml.text).toContain('---------- Forwarded message ----------');
+    });
+  });
+
   describe('MIME structure handling for HTML-only detection', () => {
     // Test the isHtmlOnlyMessage helper with various MIME structures
     // to ensure it correctly detects whether a genuine text/plain part exists

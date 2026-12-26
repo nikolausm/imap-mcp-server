@@ -167,8 +167,8 @@ export function composeReplyBody(
   const cleanHtmlContent = originalEmail.htmlContent ? cleanSafeLinks(originalEmail.htmlContent) : undefined;
   const cleanHtml = cleanTextAsHtml || cleanHtmlContent; // Reuse for HTML quoting
   const originalTextForQuoting = isHtmlOnlyMessage(originalEmail)
-    ? (cleanTextAsHtml ? htmlToText(cleanTextAsHtml, { wordwrap: false })
-       : (cleanHtmlContent ? htmlToText(cleanHtmlContent, { wordwrap: false })
+    ? (cleanTextAsHtml ? htmlToText(cleanTextAsHtml, { wordwrap: false, limits: { maxDepth: 1000 } })
+       : (cleanHtmlContent ? htmlToText(cleanHtmlContent, { wordwrap: false, limits: { maxDepth: 1000 } })
           : ""))
     : (originalEmail.textContent || "");
 
@@ -261,8 +261,8 @@ To: ${originalEmail.to.join(',')}
   const cleanHtmlContent = originalEmail.htmlContent ? cleanSafeLinks(originalEmail.htmlContent) : undefined;
   const cleanHtml = cleanTextAsHtml || cleanHtmlContent; // Reuse for HTML quoting
   const originalTextForQuoting = isHtmlOnlyMessage(originalEmail)
-    ? (cleanTextAsHtml ? htmlToText(cleanTextAsHtml, { wordwrap: false })
-       : (cleanHtmlContent ? htmlToText(cleanHtmlContent, { wordwrap: false })
+    ? (cleanTextAsHtml ? htmlToText(cleanTextAsHtml, { wordwrap: false, limits: { maxDepth: 1000 } })
+       : (cleanHtmlContent ? htmlToText(cleanHtmlContent, { wordwrap: false, limits: { maxDepth: 1000 } })
           : ""))
     : (originalEmail.textContent || "");
   const fullText = newContentText + forwardHeaderText + originalTextForQuoting;
