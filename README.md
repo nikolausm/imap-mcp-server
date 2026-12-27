@@ -366,6 +366,18 @@ Details:
 
 ```json
 "env": { "IMAP_MCP_MOVE_LOG": "/home/me/mail-moves.csv" }
+### Restricting move destinations
+
+`IMAP_MCP_MOVE_ALLOWED_FOLDERS` limits where `imap_move_email` may move mail,
+which is useful when an assistant runs unattended (for example a daily inbox
+cleanup that should only ever move to Trash). It is off unless set.
+
+| Variable | Effect |
+| --- | --- |
+| `IMAP_MCP_MOVE_ALLOWED_FOLDERS` | Comma-separated list of allowed destination folders, e.g. `Trash,INBOX`. A move to any other folder is refused before the IMAP server is contacted, so `createDestinationIfMissing` cannot create a folder outside the list. Names must match exactly as `imap_list_folders` reports them (case and spaces count, because servers may treat `Archive` and `archive` as different folders). The only exception is `INBOX`, which is case-insensitive per RFC 3501. Spaces around the commas are ignored. |
+
+```json
+"env": { "IMAP_MCP_MOVE_ALLOWED_FOLDERS": "Trash,INBOX" }
 ```
 
 ## Usage
@@ -565,6 +577,9 @@ sending, drafts, replies, and forwards.
   ```
   When `IMAP_MCP_MOVE_LOG` is set (see [Logging moves](#logging-moves)), the
   response also includes `logged`, plus `logWarning` if the row could not be written.
+  Honors `IMAP_MCP_MOVE_ALLOWED_FOLDERS` (see
+  [Restricting move destinations](#restricting-move-destinations)): a refused
+  target returns `success: false` and `movedCount: 0` without contacting the server.
 
 - **imap_find_thread_messages**: Find inbox messages that belong to the same conversation threads as messages already sorted into another folder. Uses RFC 3501 HEADER search on In-Reply-To and References — works on any IMAP server.
   ```
@@ -667,7 +682,7 @@ sending, drafts, replies, and forwards.
 
 - **imap_save_draft**: Save an email as a draft (no send). Takes the same fields as `imap_send_email`, plus `inReplyTo`, `references`, and an optional `folder` override for the Drafts folder.
 
-- **imap_reply_to_email**: Reply to an existing email
+- **imap_reply_to_email**: Reply to an existing email. The subject gets a `Re:` prefix unless it already starts with `Re:` or the German `AW:`, matched case-insensitively with optional whitespace before the colon (`RE: Budget` and `re:Budget` are kept as they are).
   ```
   Parameters:
   - accountId: Account ID
@@ -680,7 +695,7 @@ sending, drafts, replies, and forwards.
   - attachments: Array of attachments (optional, same shape as imap_send_email, including contentDisposition/cid for inline images)
   ```
 
-- **imap_forward_email**: Forward an existing email
+- **imap_forward_email**: Forward an existing email. The subject gets a `Fwd:` prefix unless it already starts with `Fwd:`, `FW:` or the German `WG:`, matched the same way. A reply prefix does not count, so `Re: Budget` is forwarded as `Fwd: Re: Budget`.
   ```
   Parameters:
   - accountId: Account ID
