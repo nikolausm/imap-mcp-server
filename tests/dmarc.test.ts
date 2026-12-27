@@ -148,7 +148,7 @@ describe('imap_get_dmarc_report tool', () => {
       .mockResolvedValueOnce([{ filename: 'a.xml.gz', contentType: 'application/gzip', content: gzipSync(SAMPLE_XML) }])
       .mockResolvedValueOnce([{ filename: 'b.zip', contentType: 'application/zip', content: makeZip('b.xml', Buffer.from(SAMPLE_XML)) }]);
 
-    const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: [1, 2], detail: 'issues', resolveHostnames: false });
+    const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: [1, 2], detail: 'issues' });
     const out = JSON.parse(res.content[0].text);
     expect(out.success).toBe(true);
     expect(out.reportCount).toBe(2);
@@ -163,7 +163,7 @@ describe('imap_get_dmarc_report tool', () => {
   it('returns every record with detail=full and reports allPass for a clean report', async () => {
     const clean = SAMPLE_XML.replace(/<record>[\s\S]*<\/record>/, m => m.split('</record>')[0] + '</record>');
     mockImapService.getAllAttachments.mockResolvedValueOnce([{ filename: 'c.xml', contentType: 'text/xml', content: Buffer.from(clean) }]);
-    const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: 3, detail: 'full', resolveHostnames: false });
+    const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: 3, detail: 'full' });
     const out = JSON.parse(res.content[0].text);
     expect(out.allPass).toBe(true);
     expect(out.issues).toEqual([]);
@@ -174,7 +174,7 @@ describe('imap_get_dmarc_report tool', () => {
     mockImapService.getAllAttachments
       .mockResolvedValueOnce([])
       .mockRejectedValueOnce(new Error('Email with UID 9 not found'));
-    const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: [8, 9], detail: 'issues', resolveHostnames: false });
+    const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: [8, 9], detail: 'issues' });
     const out = JSON.parse(res.content[0].text);
     expect(out.success).toBe(false);
     expect(out.reportCount).toBe(0);
@@ -331,7 +331,7 @@ describe('imap_get_dmarc_report request limits', () => {
 
   it('refuses more UIDs than allowed without reading mail', async () => {
     const uids = Array.from({ length: DMARC_TOOL_LIMITS.maxUidsPerCall + 1 }, (_, i) => i + 1);
-    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: uids, detail: 'issues', resolveHostnames: false })).content[0].text);
+    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: uids, detail: 'issues' })).content[0].text);
     expect(out.success).toBe(false);
     expect(out.error).toMatch(/at most 50/);
     expect(mockImapService.getAllAttachments).not.toHaveBeenCalled();
@@ -341,7 +341,7 @@ describe('imap_get_dmarc_report request limits', () => {
     mockImapService.getAllAttachments
       .mockResolvedValueOnce([{ filename: 'bomb.xml.gz', contentType: 'application/gzip', content: gzipSync(Buffer.alloc(DMARC_LIMITS.maxReportBytes + 1, 0x20)) }])
       .mockResolvedValueOnce([{ filename: 'ok.xml', contentType: 'text/xml', content: Buffer.from(SAMPLE_XML) }]);
-    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: [1, 2], detail: 'issues', resolveHostnames: false })).content[0].text);
+    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: [1, 2], detail: 'issues' })).content[0].text);
     expect(out.success).toBe(false);
     expect(out.allPass).toBe(false);
     expect(out.reportCount).toBe(1);
@@ -354,11 +354,23 @@ describe('imap_get_dmarc_report request limits', () => {
       return Array.from({ length: DMARC_TOOL_LIMITS.maxRecordsReturned + 5 }, (_, i) => fail.replace('198.51.100.7', `10.0.${Math.floor(i / 256)}.${i % 256}`)).join('');
     });
     mockImapService.getAllAttachments.mockResolvedValueOnce([{ filename: 'm.xml', contentType: 'text/xml', content: Buffer.from(many) }]);
-    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: 1, detail: 'full', resolveHostnames: false })).content[0].text);
+    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: 1, detail: 'full' })).content[0].text);
     expect(out.reports[0].records).toHaveLength(DMARC_TOOL_LIMITS.maxRecordsReturned);
     expect(out.recordsTruncated).toBe(true);
     expect(out.issuesTruncated).toBe(true);
     expect(out.issues).toHaveLength(DMARC_TOOL_LIMITS.maxRecordsReturned);
     expect(out.totals.messages).toBe(2 * (DMARC_TOOL_LIMITS.maxRecordsReturned + 5));
+  });
+});
+
+describe('imap_get_dmarc_report network access', () => {
+  it('has no DNS option and imports no DNS module', async () => {
+    let schema: any;
+    const server = { registerTool: vi.fn((name: string, s: any) => { if (name === 'imap_get_dmarc_report') schema = s; }) };
+    dmarcTools(server as any, {} as any, { resolveAccountId: (id: string) => id } as any);
+    expect(Object.keys(schema.inputSchema)).not.toContain('resolveHostnames');
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../src/tools/dmarc-tools.ts', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/from ['"](node:)?dns['"]/);
   });
 });

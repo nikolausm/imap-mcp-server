@@ -549,13 +549,11 @@ sending, drafts, replies, and forwards.
   - folder: Folder name (default: INBOX)
   - uid: Email UID or array of up to 50 UIDs
   - detail: "issues" (default, only records with a DKIM/SPF/DMARC failure) or "full"
-  - resolveHostnames: Reverse-DNS the source IPs of returned records (default: false; at most 50 IPs, 3 s timeout each)
   ```
   Returns `allPass`, overall `totals`, an `issues` list that groups failing
   source IPs across all reports, and per-report metadata (reporting org, date
-  range, published policy). `resolveHostnames` is the only option that makes
-  network requests other than IMAP (DNS PTR lookups through the system
-  resolver), so it is off by default.
+  range, published policy). The tool makes no network requests other than
+  IMAP.
 
   Limits, enforced on every input format before parsing:
 

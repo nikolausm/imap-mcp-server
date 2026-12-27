@@ -73,7 +73,6 @@ export interface DmarcRecord {
   headerFrom?: string;
   dkimAuth: DmarcAuthResult[];
   spfAuth: DmarcAuthResult[];
-  hostname?: string;
 }
 
 export interface DmarcReport {
