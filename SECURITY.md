@@ -57,3 +57,17 @@ Please include reproduction steps and affected versions in the private report.
 We aim to acknowledge reports promptly, investigate, and ship a fix with a
 coordinated disclosure once a patch is available. Thank you for helping keep
 users safe.
+
+## Dependency maintenance
+
+For source checkouts, use `npm ci` to install the reviewed lockfile. HTML parsing
+uses mailparser 3.15.12, whose upstream package bundles the updated HTML
+dependencies. Keep the real MIME compatibility tests when updating this parser.
+
+Root npm overrides are not inherited by consumers installing this server as a
+dependency. Before publication, build and pack the project, install that tarball
+in a fresh consumer project, and audit the installed dependencies as well as the
+source lockfile. npm audit cannot inspect code bundled inside mailparser; also
+check its dist/vendor/html.packages.json component versions against advisories.
+Passing a source audit alone does not verify npm distribution.
+A source change is not a published npm release.
