@@ -7,7 +7,7 @@ import { parseSerializedArray } from '../utils/array-input.js';
 import { mergeBcc } from '../utils/default-bcc.js';
 import { allowedFromAddresses, resolveFrom } from '../utils/send-as.js';
 import { buildReferences, buildReplyRecipients } from '../utils/reply-headers.js';
-import { buildQuotedReply, referencedCids } from '../utils/reply-quote.js';
+import { buildQuotedReply, isValidUid, MAX_IMAP_UID, newMessageText, referencedCids } from '../utils/reply-quote.js';
 import type { EmailAttachment, EmailMessage, ImapAccount, SentSaveResult } from '../types/index.js';
 import { z } from 'zod';
 import { basename, join } from 'path';
@@ -1168,9 +1168,9 @@ export function emailTools(
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
       folder: z.string().default('INBOX').describe('Folder containing the original email'),
-      uid: z.coerce.number().describe('UID of the email to reply to'),
+      uid: z.coerce.number().int().min(1).max(MAX_IMAP_UID).describe('UID of the email to reply to (a positive whole number)'),
       replyAll: z.boolean().default(true).describe('Reply to all recipients (default true)'),
-      html: z.string().optional().describe('HTML of YOUR new message only (the quote is added by the server)'),
+      html: z.string().optional().describe('HTML of YOUR new message only (the quote is added by the server). If `text` is omitted, the plain-text part is generated from this.'),
       text: z.string().optional().describe('Plain-text version of YOUR new message only'),
       cc: addressList('cc', 'Extra CC recipients, added to the reply-all Cc').optional(),
       bcc: bccSchema,
@@ -1185,6 +1185,9 @@ export function emailTools(
     if (!account) {
       throw new Error(`Account ${accountId} not found`);
     }
+    if (!isValidUid(uid)) {
+      throw new Error(`Invalid uid ${JSON.stringify(uid)}: must be a whole number from 1 to ${MAX_IMAP_UID}.`);
+    }
     if (!html && !text) {
       throw new Error('Pass html and/or text for your reply.');
     }
@@ -1196,7 +1199,8 @@ export function emailTools(
     const allCc = [...replyCc, ...extraCc];
 
     let finalHtml = html;
-    let finalText = text;
+    // Always send a text part with the reply in it, even for an HTML-only reply.
+    let finalText: string | undefined = newMessageText(html, text) || undefined;
     let inlineAttachments: EmailAttachment[] = [];
     let quotedBytes = 0;
     if (quoteOriginal) {

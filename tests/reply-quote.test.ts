@@ -1,6 +1,9 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { buildQuotedReply, bodyInner, headStyles, referencedCids, displayAddress, formatSent } from '../src/utils/reply-quote.js';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { simpleParser } from 'mailparser';
+import { buildQuotedReply, bodyInner, headStyles, referencedCids, displayAddress, formatSent, isValidUid, newMessageText } from '../src/utils/reply-quote.js';
 import { emailTools } from '../src/tools/email-tools.js';
+import { registerTools, READ_ONLY_TOOLS } from '../src/tools/index.js';
+import { SmtpService } from '../src/services/smtp-service.js';
 
 const OUTLOOK_HTML =
   '<html><head><meta charset="us-ascii"><style><!-- p.MsoNormal{margin:0in;font-family:"Aptos"} --></style></head>' +
@@ -129,5 +132,165 @@ describe('imap_save_reply_draft', () => {
   it('refuses an empty reply', async () => {
     await expect(handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 1, replyAll: true, quoteOriginal: true }))
       .rejects.toThrow('Pass html and/or text');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PR #235 review fixes
+// ---------------------------------------------------------------------------
+
+const syntheticOriginal = { from: 'old@example.com', to: ['me@example.com'], subject: 'Synthetic', text: 'Old synthetic message' };
+
+describe('text alternative for an HTML-only reply', () => {
+  it('generates the new reply text from the HTML when no text is given', () => {
+    const { text, html } = buildQuotedReply({ newHtml: '<p>New synthetic reply</p>', original: syntheticOriginal });
+    expect(html).toContain('New synthetic reply');
+    expect(text.startsWith('New synthetic reply')).toBe(true);
+    expect(text).toContain('Old synthetic message');
+  });
+
+  it('keeps the caller text when both are given', () => {
+    const { text } = buildQuotedReply({ newHtml: '<p>HTML version</p>', newText: 'Text version', original: syntheticOriginal });
+    expect(text.startsWith('Text version')).toBe(true);
+    expect(text).not.toContain('HTML version');
+  });
+
+  it('newMessageText falls back to HTML for empty text and returns "" for neither', () => {
+    expect(newMessageText('<p>Hello <b>there</b></p>', '')).toContain('Hello');
+    expect(newMessageText(undefined, undefined)).toBe('');
+  });
+});
+
+describe('referencedCids with malformed escapes', () => {
+  it('does not throw and keeps valid references matching', () => {
+    const html = '<img src="cid:good%40x"><img src="cid:bad%E0%A4%A"><img src="cid:%zz"><img src="CID:Plain@Y">';
+    const cids = referencedCids(html);
+    expect(cids.has('good@x')).toBe(true);
+    expect(cids.has('plain@y')).toBe(true);
+    expect(cids.has('bad%e0%a4%a')).toBe(true); // kept as written
+    expect(cids.has('%zz')).toBe(true);
+  });
+
+  it('decodes a fully valid reference the same as before', () => {
+    expect([...referencedCids('<img src="cid:image001.png%4001DD782E.C3317510">')]).toEqual(['image001.png@01dd782e.c3317510']);
+  });
+});
+
+describe('isValidUid', () => {
+  it.each([1, 7182, 0xffffffff])('accepts %d', (uid) => expect(isValidUid(uid)).toBe(true));
+  it.each([0, -1, 1.5, NaN, Infinity, 0x100000000, '12', null, undefined])('rejects %j', (uid) => expect(isValidUid(uid)).toBe(false));
+});
+
+describe('imap_save_reply_draft composed MIME and input checks', () => {
+  const account: any = { id: 'acc1', name: 'Test', host: 'imap.example.com', port: 993, user: 'me@example.com', password: 'pw', tls: true, email: 'me@example.com', saveToSent: false };
+  const originalEmail = {
+    from: 'Old Sender <old@example.com>', to: ['me@example.com'], cc: [],
+    subject: 'Synthetic', messageId: '<orig@example.com>', references: [], date: new Date('2026-11-20T17:20:56Z'),
+    textContent: 'Old synthetic message',
+  };
+  let handlers: Record<string, Function>;
+  let imap: any;
+  let schemas: Record<string, any>;
+
+  beforeEach(() => {
+    handlers = {};
+    schemas = {};
+    imap = {
+      getEmailContent: vi.fn(async () => originalEmail),
+      getReplyQuoteSource: vi.fn(async () => ({
+        html: '<html><body><p>Old synthetic message</p><img src="cid:logo%40x"><img src="cid:broken%E0%A4%A"></body></html>',
+        text: 'Old synthetic message',
+        date: originalEmail.date,
+        inline: [
+          { cid: 'logo@x', content: Buffer.from('png'), contentType: 'image/png', filename: 'logo.png' },
+          { cid: 'other@x', content: Buffer.from('png'), contentType: 'image/png', filename: 'other.png' },
+        ],
+      })),
+      findDraftsFolder: vi.fn(async () => 'Drafts'),
+      appendMessage: vi.fn(async () => true),
+    };
+    const server = { registerTool: (name: string, s: any, h: Function) => { handlers[name] = h; schemas[name] = s; } };
+    emailTools(server as any, imap, { resolveAccountId: (id: string) => id, getAccount: vi.fn(async () => account) } as any, new SmtpService());
+  });
+
+  const appendedMail = async () => simpleParser(imap.appendMessage.mock.calls.at(-1)[2]);
+
+  it('puts an HTML-only reply into the text part of the real composed message', async () => {
+    await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: true, quoteOriginal: true, html: '<p>New synthetic reply</p>' });
+    const mail = await appendedMail();
+    expect(mail.text).toContain('New synthetic reply');
+    expect(mail.text).toContain('Old synthetic message');
+    expect(mail.html).toContain('New synthetic reply');
+  });
+
+  it('also writes a text part when the quote is skipped', async () => {
+    await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: true, quoteOriginal: false, html: '<p>Only HTML</p>' });
+    const mail = await appendedMail();
+    expect(mail.text).toContain('Only HTML');
+  });
+
+  it('saves the draft even when the original has a malformed cid: reference, keeping the valid image', async () => {
+    const res = await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: true, quoteOriginal: true, text: 'Hi' });
+    expect(JSON.parse(res.content[0].text)).toMatchObject({ success: true, inlineImages: 1 });
+    const mail = await appendedMail();
+    expect(mail.attachments.map((a: any) => a.contentId)).toEqual(['<logo@x>']);
+  });
+
+  it.each([0, -1, 1.5, NaN, 0x100000000])('rejects uid %j before reading or writing any mailbox', async (uid) => {
+    await expect(handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid, replyAll: true, quoteOriginal: true, text: 'Hi' }))
+      .rejects.toThrow(/Invalid uid/);
+    expect(imap.getEmailContent).not.toHaveBeenCalled();
+    expect(imap.getReplyQuoteSource).not.toHaveBeenCalled();
+    expect(imap.appendMessage).not.toHaveBeenCalled();
+  });
+
+  it('declares uid as a positive whole number in the schema', () => {
+    const uid = schemas.imap_save_reply_draft.inputSchema.uid;
+    expect(uid.safeParse('7182').success).toBe(true);
+    for (const bad of [0, -3, 2.5, 'abc', 0x100000000]) expect(uid.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe('imap_save_reply_draft access gating (through registerTools)', () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    for (const k of ['IMAP_MCP_ENABLED_TOOLS', 'IMAP_MCP_READ_ONLY']) {
+      if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    }
+  });
+
+  function register(env: Record<string, string | undefined>) {
+    for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    const handlers: Record<string, Function> = {};
+    const server = { registerTool: (name: string, _s: any, h: Function) => { handlers[name] = h; } };
+    const imap: any = {
+      getEmailContent: vi.fn(async () => ({ from: 'a@example.com', to: ['me@example.com'], cc: [], subject: 'S', messageId: '<m@x>', references: [], textContent: 'old' })),
+      getReplyQuoteSource: vi.fn(async () => ({ html: undefined, text: 'old', inline: [] })),
+      findDraftsFolder: vi.fn(async () => 'Drafts'),
+      appendMessage: vi.fn(async () => true),
+    };
+    const account = { id: 'acc1', email: 'me@example.com', user: 'me@example.com', host: 'h', port: 993, password: 'p', tls: true, name: 'n' };
+    const accounts: any = { resolveAccountId: (id: string) => id, getAccount: vi.fn(async () => account) };
+    registerTools(server as any, imap, accounts, new SmtpService(), {} as any);
+    return { handlers, imap };
+  }
+
+  it('is a write tool: not in READ_ONLY_TOOLS and not registered in read-only mode', () => {
+    expect(READ_ONLY_TOOLS).not.toContain('imap_save_reply_draft');
+    expect(register({ IMAP_MCP_READ_ONLY: 'true', IMAP_MCP_ENABLED_TOOLS: undefined }).handlers.imap_save_reply_draft).toBeUndefined();
+  });
+
+  it('is not registered when an allowlist leaves it out', () => {
+    expect(register({ IMAP_MCP_ENABLED_TOOLS: 'imap_save_draft,imap_get_email', IMAP_MCP_READ_ONLY: undefined }).handlers.imap_save_reply_draft).toBeUndefined();
+  });
+
+  it('works end to end when the allowlist names it, and only saves a draft', async () => {
+    const { handlers, imap } = register({ IMAP_MCP_ENABLED_TOOLS: 'save_reply_draft', IMAP_MCP_READ_ONLY: undefined });
+    expect(Object.keys(handlers)).toEqual(['imap_save_reply_draft']);
+    const res = await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 9, replyAll: true, quoteOriginal: true, html: '<p>Gated reply</p>' });
+    expect(JSON.parse(res.content[0].text).success).toBe(true);
+    expect(imap.appendMessage).toHaveBeenCalledWith('acc1', 'Drafts', expect.any(Buffer), ['\\Draft', '\\Seen']);
+    const mail = await simpleParser(imap.appendMessage.mock.calls[0][2]);
+    expect(mail.text).toContain('Gated reply');
   });
 });

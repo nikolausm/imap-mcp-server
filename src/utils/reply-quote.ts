@@ -9,6 +9,26 @@
  * working. Kept free of I/O so it can be unit-tested directly.
  */
 
+import { htmlToMarkdown } from '../services/html-to-markdown.js';
+
+/** Largest IMAP UID (RFC 3501: non-zero 32-bit unsigned). */
+export const MAX_IMAP_UID = 0xffffffff;
+
+/** True for a valid IMAP UID: a whole number from 1 to 2^32-1. */
+export function isValidUid(uid: unknown): uid is number {
+  return typeof uid === 'number' && Number.isInteger(uid) && uid >= 1 && uid <= MAX_IMAP_UID;
+}
+
+/**
+ * Plain-text version of the caller's new message: their own text if given,
+ * otherwise generated from their HTML, so text-only mail clients still see
+ * the reply. Returns '' when neither is given.
+ */
+export function newMessageText(newHtml?: string, newText?: string): string {
+  if (newText !== undefined && newText !== '') return newText;
+  return newHtml ? htmlToMarkdown(newHtml) : '';
+}
+
 export interface QuoteOriginal {
   from: string;
   to: string[];
@@ -66,10 +86,24 @@ export function headStyles(html: string): string {
   return (head[1].match(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi) || []).join('\n');
 }
 
-/** Content-IDs (without brackets) that the HTML references as cid: links. */
+/** Percent-decode a cid: reference; on malformed escapes keep the raw text. */
+function decodeCid(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Content-IDs (without brackets) that the HTML references as cid: links.
+ * The original is untrusted markup: a malformed percent escape in one
+ * reference must not stop the draft, so such a reference is kept as written
+ * (it then matches a Content-ID only if that is spelled the same way).
+ */
 export function referencedCids(html: string): Set<string> {
   const out = new Set<string>();
-  for (const m of html.matchAll(/cid:([^"'\s)>]+)/gi)) out.add(decodeURIComponent(m[1]).toLowerCase());
+  for (const m of html.matchAll(/cid:([^"'\s)>]+)/gi)) out.add(decodeCid(m[1]).toLowerCase());
   return out;
 }
 
@@ -110,7 +144,7 @@ export function buildQuotedReply(input: QuoteInput): { html: string; text: strin
     `</body></html>`;
 
   const text =
-    `${input.newText ?? ''}\n\n________________________________\n` +
+    `${newMessageText(input.newHtml, input.newText)}\n\n________________________________\n` +
     rows.map(([k, v]) => `${k}: ${v}`).join('\n') +
     `\n\n${o.text ?? ''}`;
 
