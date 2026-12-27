@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-27
+
+### Security
+- Confine path-based attachments and download targets to configured directories.
+  Canonical path checks reject out-of-root targets and credential-store access;
+  uploads and default download names use the same validation. Attachment bytes
+  are captured before SMTP composition instead of deferring a filesystem read.
+- Migration: stage files with `imap_upload_file`, or configure trusted additional
+  attachment roots with `IMAP_ATTACHMENT_DIRS`. Set `IMAP_DOWNLOAD_DIR` for the
+  desired download destination; relative `savePath` values start at that root.
+  The default tool permissions and credential-storage format are unchanged.
+
+### Added
+- `IMAP_MCP_MOVE_LOG`: optional CSV audit log of `imap_move_email` (one row per message: sender, subject, date, Message-ID, old/new UID, status, and a new optional `reason` input). A new file is created owner-only (0600), and its header atomically via a hard link, so concurrent writers produce one header. Rows are serialized within a process. Formula-like cells are neutralized. A failed write is reported as `logWarning` and never fails the move. `logged`/`logWarning` appear only when the variable is set. No tool was renamed and no existing shape changed. Tests in `tests/email-tools-move-log.test.ts`.
+- `ImapService.fetchEnvelopesForUids()` (decoded sender/subject/date/Message-ID for given UIDs).
+- `IMAP_MCP_MOVE_ALLOWED_FOLDERS`: optional allowlist of destination folders for `imap_move_email`. Other targets are refused before any IMAP call, including folder creation, so an unattended agent can be limited to, say, `Trash`. Names are matched exactly (INBOX case-insensitively, per RFC 3501). No tool was renamed and no input or output shape changed. Tests in `tests/email-tools-move-allowlist.test.ts`.
+
+### Fixed
+- `imap_reply_to_email` and `imap_forward_email` no longer stack subject prefixes (#203). An existing `Re:`/`AW:` (reply) or `Fwd:`/`FW:`/`WG:` (forward) prefix is recognized case-insensitively with optional whitespace before the colon, so `RE: Budget` stays `RE: Budget` instead of becoming `Re: RE: Budget`. Only the prefix for the same operation is suppressed: forwarding `Re: Budget` still gives `Fwd: Re: Budget`. Shared helper in `src/utils/subject-prefix.ts`; tests in `tests/subject-prefix.test.ts`.
+
 ## [2.2.0] - 2026-10-09
 
 No tool was renamed, and no existing input or output shape changed. The new `from` and `allowedFrom` fields are optional. Local use of the setup wizard is unchanged.

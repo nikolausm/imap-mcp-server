@@ -347,6 +347,39 @@ The read-only subset is: `imap_list_accounts`, `imap_connect`, `imap_disconnect`
 `imap_get_unread_count`, `imap_check_spam`, `imap_domain_stats`,
 `imap_list_spam_domains`.
 
+### Logging moves
+
+`IMAP_MCP_MOVE_LOG` keeps an audit trail of `imap_move_email`, which is useful
+when an assistant files or cleans up mail unattended. It is off unless set.
+
+| Variable | Effect |
+| --- | --- |
+| `IMAP_MCP_MOVE_LOG` | Path to a CSV file. Every moved (or failed) message gets one row: time, account, source folder and UID, target folder and new UID, status, error, sender, subject, date, Message-ID, and the optional `reason` passed to the tool. Only envelope headers are written, never bodies or credentials. |
+
+Details:
+
+- The file and its folder are created on first use, with a UTF-8 BOM and a header row so it opens directly in a spreadsheet. Cells that a spreadsheet would read as a formula get a leading `'`.
+- A new file is created with owner-only permissions (`0600`). On Windows the file inherits its folder's permissions, so put it in a private folder. An existing file is left as it is.
+- The header is created atomically, so several server processes starting at once write it exactly once. Rows from concurrent calls are not interleaved.
+- If a row can't be written, the move still happens, and the response reports `logged: false` with a `logWarning`.
+- To undo a move, look up the Message-ID with `imap_find_email_by_message_id`, since UIDs change when a message moves.
+
+```json
+"env": { "IMAP_MCP_MOVE_LOG": "/home/me/mail-moves.csv" }
+### Restricting move destinations
+
+`IMAP_MCP_MOVE_ALLOWED_FOLDERS` limits where `imap_move_email` may move mail,
+which is useful when an assistant runs unattended (for example a daily inbox
+cleanup that should only ever move to Trash). It is off unless set.
+
+| Variable | Effect |
+| --- | --- |
+| `IMAP_MCP_MOVE_ALLOWED_FOLDERS` | Comma-separated list of allowed destination folders, e.g. `Trash,INBOX`. A move to any other folder is refused before the IMAP server is contacted, so `createDestinationIfMissing` cannot create a folder outside the list. Names must match exactly as `imap_list_folders` reports them (case and spaces count, because servers may treat `Archive` and `archive` as different folders). The only exception is `INBOX`, which is case-insensitive per RFC 3501. Spaces around the commas are ignored. |
+
+```json
+"env": { "IMAP_MCP_MOVE_ALLOWED_FOLDERS": "Trash,INBOX" }
+```
+
 ## Usage
 
 Once configured, the IMAP MCP server provides the following tools in Claude:
@@ -540,7 +573,13 @@ sending, drafts, replies, and forwards.
       and any errors). Single-uid calls return the legacy response shape.
   - targetFolder: Destination folder name
   - createDestinationIfMissing: Create the destination folder if it does not exist (default: false)
+  - reason: Optional note recorded in the move log (e.g. "rule 4: cold outreach")
   ```
+  When `IMAP_MCP_MOVE_LOG` is set (see [Logging moves](#logging-moves)), the
+  response also includes `logged`, plus `logWarning` if the row could not be written.
+  Honors `IMAP_MCP_MOVE_ALLOWED_FOLDERS` (see
+  [Restricting move destinations](#restricting-move-destinations)): a refused
+  target returns `success: false` and `movedCount: 0` without contacting the server.
 
 - **imap_find_thread_messages**: Find inbox messages that belong to the same conversation threads as messages already sorted into another folder. Uses RFC 3501 HEADER search on In-Reply-To and References — works on any IMAP server.
   ```
@@ -643,7 +682,11 @@ sending, drafts, replies, and forwards.
 
 - **imap_save_draft**: Save an email as a draft (no send). Takes the same fields as `imap_send_email`, plus `inReplyTo`, `references`, and an optional `folder` override for the Drafts folder.
 
-- **imap_reply_to_email**: Reply to an existing email
+- **imap_reply_to_email**: Reply to an existing email. The subject gets a `Re:` prefix unless it already starts with `Re:` or the German `AW:`, matched case-insensitively with optional whitespace before the colon (`RE: Budget` and `re:Budget` are kept as they are).
+  Recipients (`to`/`cc`) are parsed with Nodemailer's address parser, the same one
+  that builds the SMTP envelope. RFC 5322 groups (`Team: a@x.org, b@x.org;`) are
+  expanded to their members, so an own address inside a group is filtered too. An
+  entry without a valid address is rejected with an error.
   ```
   Parameters:
   - accountId: Account ID
@@ -652,17 +695,22 @@ sending, drafts, replies, and forwards.
   - text: Plain text reply content (optional)
   - html: HTML reply content (optional)
   - replyAll: Reply to all recipients (default: false)
+  - cc: Additional CC recipients (optional; array or comma-separated string).
+      Merged with the replyAll Cc; addresses already on the reply, the account's
+      own addresses and duplicates are dropped. Threading headers are kept
   - bcc: BCC recipients (optional; merged with account defaultBcc)
   - attachments: Array of attachments (optional, same shape as imap_send_email, including contentDisposition/cid for inline images)
   ```
 
-- **imap_forward_email**: Forward an existing email
+- **imap_forward_email**: Forward an existing email. The subject gets a `Fwd:` prefix unless it already starts with `Fwd:`, `FW:` or the German `WG:`, matched the same way. A reply prefix does not count, so `Re: Budget` is forwarded as `Fwd: Re: Budget`.
   ```
   Parameters:
   - accountId: Account ID
   - folder: Folder containing the original email
   - uid: UID of the email to forward
   - to: Forward to email address(es)
+  - cc: CC recipients (optional; array or comma-separated string). Addresses
+      already in `to`, the account's own addresses and duplicates are dropped
   - text: Additional text to include (optional)
   - bcc: BCC recipients (optional; merged with account defaultBcc)
   - includeAttachments: Include original attachments (default: true)
@@ -711,6 +759,23 @@ sending, drafts, replies, and forwards.
   - accountId: Account ID
   - folders: Specific folders (optional)
   ```
+
+## Attachment filesystem boundaries
+
+Path-based attachments must be inside `IMAP_DOWNLOAD_DIR` (default
+`~/Downloads/imap-attachments`) or explicitly configured `IMAP_ATTACHMENT_DIRS`.
+Separate additional roots with `:` on POSIX or `;` on Windows. Use
+`imap_upload_file` to stage attachments without granting access to other folders.
+Base64 attachments remain supported.
+
+Download `savePath` must stay inside `IMAP_DOWNLOAD_DIR`; relative paths start
+at that root. Existing configurations that used other output locations must set
+`IMAP_DOWNLOAD_DIR` to the desired output directory. Credential-store paths
+(`~/.imap-mcp`) are always denied, including when a broad root is configured.
+Symlink leaves are rejected; parent links are accepted only when their canonical
+target stays within an allowed root. Configured directories must remain trusted:
+this boundary is not a sandbox against another local process concurrently
+replacing directory entries.
 
 ## Security
 
