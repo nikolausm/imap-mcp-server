@@ -7,14 +7,27 @@ import { gunzipSync, inflateRawSync } from 'zlib';
  * This module unpacks them and pulls out the fields needed to answer
  * "did anything fail, and who sent it?".
  *
- * Every input path is bounded by {@link DMARC_LIMITS} through a shared
- * {@link DecodeBudget}: raw attachment size, ZIP entry count, the decoded size
+ * Every input path is bounded by {@link DMARC_LIMITS}. The message itself is
+ * size-checked before it is downloaded or MIME-parsed (see
+ * ImapService.getAllAttachments), and attachment decoding goes through a
+ * shared {@link DecodeBudget}: raw attachment size, ZIP entry count, the decoded size
  * of each document (raw XML, gzip, stored and deflated ZIP entries alike), and
  * the total decoded bytes per request. Limits are checked before decompressing
  * or parsing wherever the size is known up front, and enforced during
  * decompression where it isn't.
  */
 export const DMARC_LIMITS = {
+  /**
+   * Largest whole message (RFC822.SIZE) that is downloaded and MIME-parsed.
+   * Checked against the size the server reports before anything is fetched,
+   * so it bounds the download and the parser's input. A 5 MB attachment is
+   * about 6.8 MB once base64-encoded; real reports are a few KB.
+   */
+  maxMessageBytes: 8 * 1024 * 1024,
+  /** Most attachments accepted in one message. Reports carry one. */
+  maxAttachmentsPerMessage: 10,
+  /** Total message bytes downloaded per request, across all UIDs. */
+  maxTotalMessageBytes: 40 * 1024 * 1024,
   /** Largest attachment accepted, compressed or not. Real reports are a few KB. */
   maxAttachmentBytes: 5 * 1024 * 1024,
   /** Largest single decoded XML document (any format). */
@@ -131,7 +144,43 @@ function authResults(block: string | undefined, name: 'dkim' | 'spf'): DmarcAuth
   }));
 }
 
-/** Parse one DMARC aggregate report XML document (already size-checked). */
+/**
+ * Add two message counts, refusing results that are no longer exact integers.
+ * Used for every total so a hostile report can't produce Infinity, NaN or a
+ * silently rounded figure.
+ */
+export function checkedAdd(a: number, b: number): number {
+  const sum = a + b;
+  if (!Number.isSafeInteger(sum)) {
+    throw new Error('DMARC message totals overflow (more than Number.MAX_SAFE_INTEGER); report rejected');
+  }
+  return sum;
+}
+
+/**
+ * A record's <count>: required, and a whole number from 0 to
+ * Number.MAX_SAFE_INTEGER written as plain digits. Negative, fractional,
+ * exponent and overflowing values reject the whole report rather than
+ * producing misleading totals.
+ */
+function parseCount(raw: string | undefined, recordIndex: number): number {
+  const text = (raw ?? '').trim();
+  const shown = JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}...` : text);
+  if (!/^\d+$/.test(text)) {
+    throw new Error(`Invalid DMARC report: record ${recordIndex + 1} has count ${shown}; expected a non-negative whole number`);
+  }
+  const n = Number(text);
+  if (!Number.isSafeInteger(n)) {
+    throw new Error(`Invalid DMARC report: record ${recordIndex + 1} count ${shown} is larger than Number.MAX_SAFE_INTEGER`);
+  }
+  return n;
+}
+
+/**
+ * Parse one DMARC aggregate report XML document (already size-checked).
+ * Throws on a malformed report, including any invalid record count or a total
+ * that would overflow.
+ */
 export function parseDmarcXml(xml: string): DmarcReport {
   if (!/<(?:[\w-]+:)?feedback[\s>]/.test(xml)) {
     throw new Error('Not a DMARC aggregate report (no <feedback> element)');
@@ -140,7 +189,7 @@ export function parseDmarcXml(xml: string): DmarcReport {
   const range = meta ? tags(meta, 'date_range')[0] : undefined;
   const policy = tags(xml, 'policy_published')[0];
 
-  const records: DmarcRecord[] = tags(xml, 'record').map(rec => {
+  const records: DmarcRecord[] = tags(xml, 'record').map((rec, index) => {
     const row = tags(rec, 'row')[0];
     const evaluated = row ? tags(row, 'policy_evaluated')[0] : undefined;
     const dkim = tag(evaluated, 'dkim');
@@ -148,7 +197,7 @@ export function parseDmarcXml(xml: string): DmarcReport {
     const auth = tags(rec, 'auth_results')[0];
     return {
       sourceIp: tag(row, 'source_ip') ?? '',
-      count: Number(tag(row, 'count') ?? '0') || 0,
+      count: parseCount(tag(row, 'count'), index),
       disposition: tag(evaluated, 'disposition'),
       dkim,
       spf,
@@ -161,11 +210,11 @@ export function parseDmarcXml(xml: string): DmarcReport {
 
   const totals = { messages: 0, dmarcPass: 0, dmarcFail: 0, dkimFail: 0, spfFail: 0 };
   for (const r of records) {
-    totals.messages += r.count;
-    if (r.dmarc === 'pass') totals.dmarcPass += r.count;
-    else totals.dmarcFail += r.count;
-    if (r.dkim !== 'pass') totals.dkimFail += r.count;
-    if (r.spf !== 'pass') totals.spfFail += r.count;
+    totals.messages = checkedAdd(totals.messages, r.count);
+    if (r.dmarc === 'pass') totals.dmarcPass = checkedAdd(totals.dmarcPass, r.count);
+    else totals.dmarcFail = checkedAdd(totals.dmarcFail, r.count);
+    if (r.dkim !== 'pass') totals.dkimFail = checkedAdd(totals.dkimFail, r.count);
+    if (r.spf !== 'pass') totals.spfFail = checkedAdd(totals.spfFail, r.count);
   }
 
   return {

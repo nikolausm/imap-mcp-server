@@ -555,10 +555,14 @@ sending, drafts, replies, and forwards.
   range, published policy). The tool makes no network requests other than
   IMAP.
 
-  Limits, enforced on every input format before parsing:
+  Limits, enforced before downloading (email size) and before decoding or
+  parsing (everything else):
 
   | Limit | Value |
   | --- | --- |
+  | Size of one email, checked against the server-reported size before it is downloaded or MIME-parsed | 8 MB |
+  | Attachments in one email | 10 |
+  | Email bytes downloaded per call, all UIDs together | 40 MB |
   | Attachment size (compressed or not) | 5 MB |
   | Decoded size of one report (raw XML, gzip output, stored or deflated ZIP entry) | 20 MB |
   | Files read from one ZIP | 16 |

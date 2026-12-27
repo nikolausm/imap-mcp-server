@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { gzipSync, deflateRawSync, crc32 } from 'zlib';
 import { parseDmarcXml, extractDmarcXml, unzipEntries, DecodeBudget, DMARC_LIMITS } from '../src/utils/dmarc.js';
 import { dmarcTools, DMARC_TOOL_LIMITS } from '../src/tools/dmarc-tools.js';
+import { ImapService } from '../src/services/imap-service.js';
+
+/** What ImapService.getAllAttachments resolves to; the message size is nominal here. */
+const attachments = (list: Array<{ filename: string; contentType: string; content: Buffer }>, messageBytes = 4096) =>
+  ({ messageBytes, attachments: list });
 
 // A Microsoft-style aggregate report: one clean Titan record, one record where
 // aligned DKIM failed but SPF passed (so DMARC still passes), and one full fail.
@@ -145,8 +150,8 @@ describe('imap_get_dmarc_report tool', () => {
 
   it('summarizes several reports and lists failing sources once', async () => {
     mockImapService.getAllAttachments
-      .mockResolvedValueOnce([{ filename: 'a.xml.gz', contentType: 'application/gzip', content: gzipSync(SAMPLE_XML) }])
-      .mockResolvedValueOnce([{ filename: 'b.zip', contentType: 'application/zip', content: makeZip('b.xml', Buffer.from(SAMPLE_XML)) }]);
+      .mockResolvedValueOnce(attachments([{ filename: 'a.xml.gz', contentType: 'application/gzip', content: gzipSync(SAMPLE_XML) }]))
+      .mockResolvedValueOnce(attachments([{ filename: 'b.zip', contentType: 'application/zip', content: makeZip('b.xml', Buffer.from(SAMPLE_XML)) }]));
 
     const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: [1, 2], detail: 'issues' });
     const out = JSON.parse(res.content[0].text);
@@ -162,7 +167,7 @@ describe('imap_get_dmarc_report tool', () => {
 
   it('returns every record with detail=full and reports allPass for a clean report', async () => {
     const clean = SAMPLE_XML.replace(/<record>[\s\S]*<\/record>/, m => m.split('</record>')[0] + '</record>');
-    mockImapService.getAllAttachments.mockResolvedValueOnce([{ filename: 'c.xml', contentType: 'text/xml', content: Buffer.from(clean) }]);
+    mockImapService.getAllAttachments.mockResolvedValueOnce(attachments([{ filename: 'c.xml', contentType: 'text/xml', content: Buffer.from(clean) }]));
     const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: 3, detail: 'full' });
     const out = JSON.parse(res.content[0].text);
     expect(out.allPass).toBe(true);
@@ -172,7 +177,7 @@ describe('imap_get_dmarc_report tool', () => {
 
   it('reports emails without a usable attachment as errors instead of throwing', async () => {
     mockImapService.getAllAttachments
-      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(attachments([]))
       .mockRejectedValueOnce(new Error('Email with UID 9 not found'));
     const res = await handler({ accountId: 'acc', folder: 'INBOX', uid: [8, 9], detail: 'issues' });
     const out = JSON.parse(res.content[0].text);
@@ -339,8 +344,8 @@ describe('imap_get_dmarc_report request limits', () => {
 
   it('reports an oversized attachment as an error for that email and keeps going', async () => {
     mockImapService.getAllAttachments
-      .mockResolvedValueOnce([{ filename: 'bomb.xml.gz', contentType: 'application/gzip', content: gzipSync(Buffer.alloc(DMARC_LIMITS.maxReportBytes + 1, 0x20)) }])
-      .mockResolvedValueOnce([{ filename: 'ok.xml', contentType: 'text/xml', content: Buffer.from(SAMPLE_XML) }]);
+      .mockResolvedValueOnce(attachments([{ filename: 'bomb.xml.gz', contentType: 'application/gzip', content: gzipSync(Buffer.alloc(DMARC_LIMITS.maxReportBytes + 1, 0x20)) }]))
+      .mockResolvedValueOnce(attachments([{ filename: 'ok.xml', contentType: 'text/xml', content: Buffer.from(SAMPLE_XML) }]));
     const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: [1, 2], detail: 'issues' })).content[0].text);
     expect(out.success).toBe(false);
     expect(out.allPass).toBe(false);
@@ -353,7 +358,7 @@ describe('imap_get_dmarc_report request limits', () => {
       const fail = m.split('</record>')[2] + '</record>'; // the full-fail record
       return Array.from({ length: DMARC_TOOL_LIMITS.maxRecordsReturned + 5 }, (_, i) => fail.replace('198.51.100.7', `10.0.${Math.floor(i / 256)}.${i % 256}`)).join('');
     });
-    mockImapService.getAllAttachments.mockResolvedValueOnce([{ filename: 'm.xml', contentType: 'text/xml', content: Buffer.from(many) }]);
+    mockImapService.getAllAttachments.mockResolvedValueOnce(attachments([{ filename: 'm.xml', contentType: 'text/xml', content: Buffer.from(many) }]));
     const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: 1, detail: 'full' })).content[0].text);
     expect(out.reports[0].records).toHaveLength(DMARC_TOOL_LIMITS.maxRecordsReturned);
     expect(out.recordsTruncated).toBe(true);
@@ -372,5 +377,239 @@ describe('imap_get_dmarc_report network access', () => {
     const { readFileSync } = await import('fs');
     const src = readFileSync(new URL('../src/tools/dmarc-tools.ts', import.meta.url), 'utf8');
     expect(src).not.toMatch(/from ['"](node:)?dns['"]/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Record counts (PR #234 review: invalid counts must reject the report)
+// ---------------------------------------------------------------------------
+
+/** SAMPLE_XML with the first record's <count> replaced. */
+const withFirstCount = (count: string) => SAMPLE_XML.replace('<count>3</count>', `<count>${count}</count>`);
+
+describe('DMARC record counts', () => {
+  it.each([
+    ['-2', /non-negative whole number/],
+    ['1.5', /non-negative whole number/],
+    ['1e3', /non-negative whole number/],
+    ['1e309', /non-negative whole number/],
+    ['Infinity', /non-negative whole number/],
+    ['NaN', /non-negative whole number/],
+    ['0x10', /non-negative whole number/],
+    ['', /non-negative whole number/],
+    ['9007199254740992', /larger than Number.MAX_SAFE_INTEGER/],
+    ['1' + '0'.repeat(400), /larger than Number.MAX_SAFE_INTEGER/],
+  ])('rejects the report when a count is %j', (count, message) => {
+    expect(() => parseDmarcXml(withFirstCount(count))).toThrow(message);
+  });
+
+  it('rejects a record with no count', () => {
+    expect(() => parseDmarcXml(SAMPLE_XML.replace('<count>3</count>', ''))).toThrow(/record 1 has count ""/);
+  });
+
+  it('accepts zero, surrounding whitespace and the largest safe integer', () => {
+    expect(parseDmarcXml(withFirstCount(' 0 ')).records[0].count).toBe(0);
+    const max = parseDmarcXml(withFirstCount(String(Number.MAX_SAFE_INTEGER - 3)));
+    expect(max.totals.messages).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it('rejects a report whose totals would overflow, not just single counts', () => {
+    // Each count is safe on its own; the sum is not.
+    expect(() => parseDmarcXml(withFirstCount(String(Number.MAX_SAFE_INTEGER)))).toThrow(/totals overflow/);
+  });
+
+  it('keeps a long invalid count out of the error message', () => {
+    try {
+      parseDmarcXml(withFirstCount('-' + '9'.repeat(5000)));
+      throw new Error('expected a throw');
+    } catch (err: any) {
+      expect(err.message.length).toBeLessThan(200);
+    }
+  });
+
+  it('checkedAdd refuses unsafe results', async () => {
+    const { checkedAdd } = await import('../src/utils/dmarc.js');
+    expect(checkedAdd(2, 3)).toBe(5);
+    expect(() => checkedAdd(Number.MAX_SAFE_INTEGER, 1)).toThrow(/overflow/);
+  });
+});
+
+describe('imap_get_dmarc_report with invalid counts', () => {
+  let handler: Function;
+  const mockServer = { registerTool: vi.fn((name: string, _s: any, h: Function) => { if (name === 'imap_get_dmarc_report') handler = h; }) };
+  const mockImapService = { getAllAttachments: vi.fn() };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dmarcTools(mockServer as any, mockImapService as any, { resolveAccountId: (id: string) => id } as any);
+  });
+
+  it('reports a malformed report as an error, never as a pass or in the totals', async () => {
+    mockImapService.getAllAttachments
+      .mockResolvedValueOnce(attachments([{ filename: 'bad.xml', contentType: 'text/xml', content: Buffer.from(withFirstCount('-2')) }]))
+      .mockResolvedValueOnce(attachments([{ filename: 'ok.xml', contentType: 'text/xml', content: Buffer.from(SAMPLE_XML) }]));
+    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: [1, 2], detail: 'issues' })).content[0].text);
+    expect(out.success).toBe(false);
+    expect(out.allPass).toBe(false);
+    expect(out.reportCount).toBe(1);
+    expect(out.totals.messages).toBe(6);
+    expect(out.errors).toEqual([expect.objectContaining({ uid: 1, attachment: 'bad.xml', error: expect.stringMatching(/count "-2"/) })]);
+  });
+
+  it('refuses totals that overflow across reports', async () => {
+    const big = withFirstCount(String(Number.MAX_SAFE_INTEGER - 3)); // this report's total is exactly MAX_SAFE_INTEGER
+    mockImapService.getAllAttachments
+      .mockResolvedValueOnce(attachments([{ filename: 'a.xml', contentType: 'text/xml', content: Buffer.from(big) }]))
+      .mockResolvedValueOnce(attachments([{ filename: 'b.xml', contentType: 'text/xml', content: Buffer.from(SAMPLE_XML) }]));
+    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: [1, 2], detail: 'issues' })).content[0].text);
+    expect(out.success).toBe(false);
+    expect(out.error).toMatch(/totals overflow/);
+    expect(out.totals).toBeUndefined();
+    expect(res_has_no_null(out)).toBe(true);
+  });
+});
+
+/** JSON.stringify turns Infinity/NaN into null; make sure none slipped through. */
+function res_has_no_null(value: unknown): boolean {
+  return !JSON.stringify(value).includes('null');
+}
+
+// ---------------------------------------------------------------------------
+// Bounded download and MIME parse (PR #234 review)
+// ---------------------------------------------------------------------------
+
+
+/** A MIME message with `n` small attachments, padded to roughly `padBytes`. */
+function mimeMessage(n: number, padBytes = 0): Buffer {
+  const parts = Array.from({ length: n }, (_, i) => [
+    '--b',
+    'Content-Type: application/gzip',
+    `Content-Disposition: attachment; filename="r${i}.xml.gz"`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    gzipSync(SAMPLE_XML).toString('base64'),
+  ].join('\r\n'));
+  return Buffer.from([
+    'From: noreply-dmarc-support@google.com',
+    'Subject: Report domain: example.com',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"',
+    '',
+    '--b',
+    'Content-Type: text/plain',
+    '',
+    'x'.repeat(padBytes),
+    ...parts,
+    '--b--',
+    '',
+  ].join('\r\n'));
+}
+
+/** imapflow stand-in: answers the size probe and the source fetch separately. */
+function clientFor(raw: Buffer | null, reportedSize: number | undefined = raw?.length) {
+  return {
+    getMailboxLock: vi.fn(async () => ({ release: vi.fn() })),
+    fetchOne: vi.fn(async (_uid: number, query: any) => {
+      if (raw === null) return false;
+      if (query.source) return { uid: 1, source: raw };
+      return { uid: 1, size: reportedSize };
+    }),
+  };
+}
+
+const serviceFor = (client: any) => {
+  const service = new ImapService({} as any);
+  (service as any).ensureConnected = vi.fn(async () => client);
+  return service;
+};
+
+const limits = { maxMessageBytes: DMARC_LIMITS.maxMessageBytes, maxAttachments: DMARC_LIMITS.maxAttachmentsPerMessage };
+
+describe('ImapService.getAllAttachments limits', () => {
+  it('returns attachments and the downloaded size for a normal report', async () => {
+    const raw = mimeMessage(1);
+    const out = await serviceFor(clientFor(raw)).getAllAttachments('a', 'INBOX', 1, limits);
+    expect(out.messageBytes).toBe(raw.length);
+    expect(out.attachments).toHaveLength(1);
+    expect(extractDmarcXml(out.attachments[0].content, out.attachments[0].filename)).toHaveLength(1);
+  });
+
+  it('refuses an oversized message from its reported size without downloading it', async () => {
+    const client = clientFor(mimeMessage(1), DMARC_LIMITS.maxMessageBytes + 1);
+    await expect(serviceFor(client).getAllAttachments('a', 'INBOX', 1, limits)).rejects.toThrow(/over the limit of 8388608; not downloaded/);
+    expect(client.fetchOne).toHaveBeenCalledTimes(1);
+    expect(client.fetchOne.mock.calls[0][1]).toEqual({ size: true });
+  });
+
+  it('refuses to download when the server reports no size', async () => {
+    const client = clientFor(mimeMessage(1), undefined);
+    client.fetchOne.mockImplementation(async (_u: number, q: any) => (q.source ? { source: mimeMessage(1) } : { uid: 1 }));
+    await expect(serviceFor(client).getAllAttachments('a', 'INBOX', 1, limits)).rejects.toThrow(/did not report a size/);
+    expect(client.fetchOne).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the downloaded length too, in case it differs from the reported size', async () => {
+    const raw = mimeMessage(1, 2048);
+    const client = clientFor(raw, 100);
+    await expect(serviceFor(client).getAllAttachments('a', 'INBOX', 1, { ...limits, maxMessageBytes: 1024 }))
+      .rejects.toThrow(/downloaded as \d+ bytes, over the limit of 1024/);
+  });
+
+  it('refuses a message with too many attachments', async () => {
+    const raw = mimeMessage(DMARC_LIMITS.maxAttachmentsPerMessage + 1);
+    await expect(serviceFor(clientFor(raw)).getAllAttachments('a', 'INBOX', 1, limits)).rejects.toThrow(/11 attachments, over the limit of 10/);
+  });
+
+  it('accepts exactly the attachment limit', async () => {
+    const raw = mimeMessage(DMARC_LIMITS.maxAttachmentsPerMessage);
+    const out = await serviceFor(clientFor(raw)).getAllAttachments('a', 'INBOX', 1, limits);
+    expect(out.attachments).toHaveLength(DMARC_LIMITS.maxAttachmentsPerMessage);
+  });
+
+  it('reports a missing message and always releases the mailbox lock', async () => {
+    const release = vi.fn();
+    const client = clientFor(null);
+    client.getMailboxLock.mockResolvedValue({ release });
+    await expect(serviceFor(client).getAllAttachments('a', 'INBOX', 1, limits)).rejects.toThrow(/not found/);
+    expect(release).toHaveBeenCalled();
+  });
+});
+
+describe('imap_get_dmarc_report download budget', () => {
+  let handler: Function;
+  const mockServer = { registerTool: vi.fn((name: string, _s: any, h: Function) => { if (name === 'imap_get_dmarc_report') handler = h; }) };
+  const mockImapService = { getAllAttachments: vi.fn() };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dmarcTools(mockServer as any, mockImapService as any, { resolveAccountId: (id: string) => id } as any);
+  });
+
+  it('passes the per-email and attachment limits to the service', async () => {
+    mockImapService.getAllAttachments.mockResolvedValueOnce(attachments([{ filename: 'ok.xml', contentType: 'text/xml', content: Buffer.from(SAMPLE_XML) }]));
+    await handler({ accountId: 'a', folder: 'INBOX', uid: 1, detail: 'issues' });
+    expect(mockImapService.getAllAttachments).toHaveBeenCalledWith('a', 'INBOX', 1, {
+      maxMessageBytes: DMARC_LIMITS.maxMessageBytes,
+      maxAttachments: DMARC_LIMITS.maxAttachmentsPerMessage,
+    });
+  });
+
+  it('shrinks the per-email limit to what is left of the per-call total, then stops downloading', async () => {
+    const big = DMARC_LIMITS.maxMessageBytes; // 8 MB each; 40 MB total allows five
+    mockImapService.getAllAttachments.mockImplementation(async (_a: string, _f: string, _u: number, l: any) =>
+      attachments([{ filename: 'ok.xml', contentType: 'text/xml', content: Buffer.from(SAMPLE_XML) }], Math.min(big, l.maxMessageBytes)));
+    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: [1, 2, 3, 4, 5, 6, 7], detail: 'issues' })).content[0].text);
+    expect(mockImapService.getAllAttachments).toHaveBeenCalledTimes(5);
+    expect(out.reportCount).toBe(5);
+    expect(out.errors.map((e: any) => e.uid)).toEqual([6, 7]);
+    expect(out.errors[0].error).toMatch(/per-call limit/);
+  });
+
+  it('reports a refused oversized email as an error for that UID and keeps going', async () => {
+    mockImapService.getAllAttachments
+      .mockRejectedValueOnce(new Error('Email UID 1 is 9000000 bytes, over the limit of 8388608; not downloaded'))
+      .mockResolvedValueOnce(attachments([{ filename: 'ok.xml', contentType: 'text/xml', content: Buffer.from(SAMPLE_XML) }]));
+    const out = JSON.parse((await handler({ accountId: 'a', folder: 'INBOX', uid: [1, 2], detail: 'issues' })).content[0].text);
+    expect(out.success).toBe(false);
+    expect(out.reportCount).toBe(1);
+    expect(out.errors).toEqual([{ uid: 1, error: expect.stringMatching(/not downloaded/) }]);
   });
 });

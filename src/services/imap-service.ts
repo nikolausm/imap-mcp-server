@@ -1031,30 +1031,66 @@ export class ImapService {
   }
 
   /**
-   * Return every attachment of one message (filename, content type, bytes).
-   * Used by tools that need to read attachments without knowing their names
-   * up front (e.g. DMARC report decoding).
+   * Return every attachment of one message (filename, content type, bytes),
+   * within size limits. Used by tools that need to read attachments without
+   * knowing their names up front (e.g. DMARC report decoding).
+   *
+   * The message size the server reports (RFC822.SIZE) is checked before the
+   * message is downloaded, so an oversized message is never fetched or
+   * MIME-parsed; the downloaded length is checked again in case it differs.
+   * Because MIME decoding (base64, quoted-printable) never expands its input,
+   * this also bounds the parser's memory use. The attachment count is checked
+   * after parsing.
    */
   async getAllAttachments(
     accountId: string,
     folderName: string,
-    uid: number
-  ): Promise<Array<{ content: Buffer; contentType: string; filename: string }>> {
+    uid: number,
+    limits: { maxMessageBytes: number; maxAttachments: number }
+  ): Promise<{ messageBytes: number; attachments: Array<{ content: Buffer; contentType: string; filename: string }> }> {
     const client = await this.ensureConnected(accountId);
 
     let lock;
     try {
       lock = await client.getMailboxLock(folderName);
+      const meta = await client.fetchOne(uid, { size: true }, { uid: true });
+      if (!meta) {
+        throw new Error(`Email with UID ${uid} not found`);
+      }
+      const size = meta.size;
+      if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
+        throw new Error(`The server did not report a size for UID ${uid}; not downloaded`);
+      }
+      if (size > limits.maxMessageBytes) {
+        throw new Error(`Email UID ${uid} is ${size} bytes, over the limit of ${limits.maxMessageBytes}; not downloaded`);
+      }
+
       const source = await client.fetchOne(uid, { source: true }, { uid: true });
       if (!source || !source.source) {
         throw new Error(`Email with UID ${uid} not found`);
       }
-      const parsed = await simpleParser(source.source);
-      return (parsed.attachments ?? []).map((att: any) => ({
-        content: att.content as Buffer,
-        contentType: att.contentType || 'application/octet-stream',
-        filename: att.filename || 'unknown',
-      }));
+      if (source.source.length > limits.maxMessageBytes) {
+        throw new Error(`Email UID ${uid} downloaded as ${source.source.length} bytes, over the limit of ${limits.maxMessageBytes}`);
+      }
+
+      const parsed = await simpleParser(source.source, {
+        skipHtmlToText: true,
+        skipTextToHtml: true,
+        skipImageLinks: true,
+        skipTextLinks: true,
+      });
+      const attachments = parsed.attachments ?? [];
+      if (attachments.length > limits.maxAttachments) {
+        throw new Error(`Email UID ${uid} has ${attachments.length} attachments, over the limit of ${limits.maxAttachments}`);
+      }
+      return {
+        messageBytes: source.source.length,
+        attachments: attachments.map((att: any) => ({
+          content: att.content as Buffer,
+          contentType: att.contentType || 'application/octet-stream',
+          filename: att.filename || 'unknown',
+        })),
+      };
     } finally {
       if (lock) {
         lock.release();
