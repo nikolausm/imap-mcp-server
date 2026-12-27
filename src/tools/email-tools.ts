@@ -12,15 +12,16 @@ import {
   composeForwardBody
 } from '../utils/reply-forward-helpers.js';
 import { allowedFromAddresses, resolveFrom } from '../utils/send-as.js';
-import { buildReferences, buildReplyRecipients } from '../utils/reply-headers.js';
+import { buildReferences, buildReplyRecipients, extraRecipients } from '../utils/reply-headers.js';
+import { appendMoveLog, getMoveLogPath, type MoveLogRow } from '../utils/move-log.js';
+import { checkMoveTarget } from '../utils/move-policy.js';
+import { forwardSubject, replySubject } from '../utils/subject-prefix.js';
 import type { EmailAttachment, EmailComposer, EmailContent, EmailMessage, ImapAccount, SentSaveResult } from '../types/index.js';
 import { z } from 'zod';
 import { basename, join } from 'path';
-import { homedir } from 'os';
 import { randomBytes } from 'crypto';
-import { constants as fsConstants } from 'fs';
-import { access, stat } from 'fs/promises';
 import { detectMimeType } from 'nodemailer/lib/mime-funcs/index.js';
+import { assertPathInsideJail, readJailedAttachment, resolveDownloadRoot, writeJailedFile } from '../utils/path-jail.js';
 
 // Reusable, backward-compatible account selector. accountId stays accepted as
 // before; accountName and the single-account default are additive conveniences.
@@ -196,20 +197,16 @@ export async function normalizeAttachments(atts?: AttachmentInput[]): Promise<No
       throw new Error(`Invalid attachment at index ${index}: path must be non-empty`);
     }
 
-    let fileStat;
+    let fileContent: Buffer;
     try {
-      fileStat = await stat(filePath);
-      if (!fileStat.isFile()) {
-        throw new Error('not a regular file');
-      }
-      await access(filePath, fsConstants.R_OK);
+      fileContent = readJailedAttachment(filePath);
     } catch {
-      throw new Error(`Invalid attachment at index ${index}: path is not a readable file. Check that the attachment path exists, points to a regular file, and is readable.`);
+      throw new Error(`Invalid attachment at index ${index}: path must be a readable regular file inside IMAP_DOWNLOAD_DIR or IMAP_ATTACHMENT_DIRS; credential-store and symlink access are forbidden.`);
     }
 
     attachments.push({
       filename,
-      path: filePath,
+      content: fileContent,
       contentType: att.contentType,
       contentDisposition,
       ...(cid ? { cid } : {}),
@@ -218,7 +215,7 @@ export async function normalizeAttachments(atts?: AttachmentInput[]): Promise<No
       index,
       filename,
       contentType,
-      size: fileStat.size,
+      size: fileContent.length,
       source: 'path',
       contentDisposition,
       ...(cid ? { cid } : {}),
@@ -240,7 +237,7 @@ const resolveBcc = (
 const attachmentSchema = z.object({
   filename: z.string().describe('Attachment filename'),
   content: z.string().optional().describe('Base64 encoded content. Provide exactly one of content or path.'),
-  path: z.string().optional().describe('Readable local file path to attach. Provide exactly one of path or content; paths returned by imap_upload_file are accepted.'),
+  path: z.string().optional().describe('Readable local file under IMAP_DOWNLOAD_DIR or IMAP_ATTACHMENT_DIRS; credential-store access and symlink leaves are rejected. Provide exactly one of path or content; paths returned by imap_upload_file are accepted.'),
   contentType: z.string().optional().describe('MIME type. When omitted it is detected from the filename extension (e.g. .pdf → application/pdf); unknown extensions fall back to application/octet-stream.'),
   contentDisposition: z.enum(['attachment', 'inline']).optional().describe(
     'How the attachment is presented. Use "inline" for images referenced from the HTML body via cid: (e.g. a signature/footer banner); omit or use "attachment" for regular downloadable files.'
@@ -293,7 +290,7 @@ const sentSaveSuffix = (outcome: SentSaveOutcome) => {
   return '';
 };
 
-const DOWNLOAD_DIR = process.env.IMAP_DOWNLOAD_DIR || join(homedir(), 'Downloads', 'imap-attachments');
+const getDownloadDir = () => resolveDownloadRoot();
 const MAX_UPLOAD_SIZE = parseInt(process.env.IMAP_MAX_UPLOAD_SIZE ?? '', 10) || 25 * 1024 * 1024;
 const UPLOAD_TTL_MS = parseInt(process.env.IMAP_UPLOAD_TTL_MS ?? '', 10) || 24 * 60 * 60 * 1000;
 
@@ -484,7 +481,7 @@ export function emailTools(
     const fs = await import('fs');
     const path = await import('path');
 
-    const uploadDir = path.join(DOWNLOAD_DIR, 'uploads');
+    const uploadDir = assertPathInsideJail(path.join(getDownloadDir(), 'uploads'), [getDownloadDir()], true);
     fs.mkdirSync(uploadDir, { recursive: true });
 
     // TTL cleanup: remove stale uploads on each call
@@ -514,19 +511,19 @@ export function emailTools(
     const uniquePrefix = `${Date.now()}-${randomBytes(4).toString('hex')}`;
     const targetPath = path.join(uploadDir, `${uniquePrefix}-${sanitizedFilename}`);
 
-    fs.writeFileSync(targetPath, buffer);
+    const savedPath = writeJailedFile(targetPath, sanitizedFilename, buffer, true);
 
     return {
       content: [{
         type: 'text',
         text: JSON.stringify({
           success: true,
-          path: targetPath,
+          path: savedPath,
           filename: sanitizedFilename,
           size: buffer.length,
           contentType: contentType || 'application/octet-stream',
           expiresAt: new Date(Date.now() + UPLOAD_TTL_MS).toISOString(),
-          message: `File uploaded successfully. Use this path in imap_send_email attachments: ${targetPath}`,
+          message: `File uploaded successfully. Use this path in imap_send_email attachments: ${savedPath}`,
         }, null, 2)
       }]
     };
@@ -540,7 +537,7 @@ export function emailTools(
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
       filename: z.string().describe('Attachment filename or contentId as listed by imap_get_email. Matched exactly first, then Unicode-normalized (NFC/NFD spellings of umlauts and accents are treated as equal); a contentId may be given with or without its angle brackets'),
-      savePath: z.string().optional().describe('Optional file path to save the attachment to. If not provided, files are saved to the shared downloads directory.'),
+      savePath: z.string().optional().describe('Optional path inside IMAP_DOWNLOAD_DIR. Relative paths start at that root; outside paths, symlink leaves and credential-store targets are rejected. Defaults to the shared downloads directory.'),
       extractText: z.boolean().default(true).describe('For PDFs, extract and return text content inline'),
     }
   }, async ({ accountId: rawAccountId, accountName, folder, uid, filename, savePath, extractText }) => {
@@ -583,15 +580,7 @@ export function emailTools(
         }
 
         // Also save the file for binary access
-        const fs = await import('fs');
-        const path = await import('path');
-        const downloadDir = savePath ? path.dirname(savePath) : DOWNLOAD_DIR;
-        fs.mkdirSync(downloadDir, { recursive: true });
-        // resolvedFilename comes from the (sender-controlled) MIME headers, so it
-        // may contain path-traversal segments like "../../". Confine the default
-        // save to DOWNLOAD_DIR via basename; an explicit savePath is caller-chosen.
-        const targetPath = savePath || path.join(DOWNLOAD_DIR, path.basename(resolvedFilename));
-        fs.writeFileSync(targetPath, content);
+        const targetPath = writeJailedFile(savePath, resolvedFilename, content);
 
         return {
           content: [{
@@ -614,14 +603,7 @@ export function emailTools(
     }
 
     // Save to shared downloads directory
-    const fs = await import('fs');
-    const path = await import('path');
-    const downloadDir = savePath ? path.dirname(savePath) : DOWNLOAD_DIR;
-    fs.mkdirSync(downloadDir, { recursive: true });
-    // Confine the default save to DOWNLOAD_DIR: resolvedFilename is sender-
-    // controlled and may contain "../" traversal (savePath is caller-chosen).
-    const targetPath = savePath || path.join(DOWNLOAD_DIR, path.basename(resolvedFilename));
-    fs.writeFileSync(targetPath, content);
+    const targetPath = writeJailedFile(savePath, resolvedFilename, content);
 
     return {
       content: [{
@@ -834,17 +816,77 @@ export function emailTools(
 
   // Move email to another folder
   server.registerTool('imap_move_email', {
-    description: 'Move an email from one folder to another (e.g., INBOX to Taxes, or INBOX to Archive). Optionally creates the destination folder if it does not exist.',
+    description: 'Move an email from one folder to another (e.g., INBOX to Taxes, or INBOX to Archive). Optionally creates the destination folder if it does not exist. If the server sets IMAP_MCP_MOVE_LOG, every moved or failed message is recorded in that CSV file (sender, subject, date, Message-ID, old/new UID, plus the optional `reason`). If the server sets IMAP_MCP_MOVE_ALLOWED_FOLDERS, only those destinations are accepted (exact name match; INBOX is case-insensitive) and any other target is refused without moving or creating anything — use the exact folder name from imap_list_folders.',
     inputSchema: {
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Source folder name'),
       uid: uidList('Single email UID or array of UIDs to move in one call. Pass an array when triaging many messages at once (e.g. "move the 10 invoices I just classified to Archive") to avoid N round-trips.').nonoptional(),
       targetFolder: z.string().describe('Destination folder name'),
       createDestinationIfMissing: z.boolean().optional().describe('If true, create the destination folder before moving when it does not exist (default: false)'),
+      reason: z.string().optional().describe('Optional short note on why these messages are being moved (e.g. "cleanup rule 4: cold outreach"). Only written to the move log (IMAP_MCP_MOVE_LOG); ignored when no log is configured.'),
     }
-  }, async ({ accountId: rawAccountId, accountName, folder, uid, targetFolder, createDestinationIfMissing }) => {
+  }, async ({ accountId: rawAccountId, accountName, folder, uid, targetFolder, createDestinationIfMissing, reason }) => {
+    // Destination allowlist (IMAP_MCP_MOVE_ALLOWED_FOLDERS): refuse before any IMAP call,
+    // so a refused target is never created either.
+    const policyError = checkMoveTarget(targetFolder);
+    if (policyError) {
+      return {
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            success: false,
+            message: `Failed to move email ${uid} from ${folder} to ${targetFolder}`,
+            error: policyError,
+            movedCount: 0,
+          }, null, 2)
+        }]
+      };
+    }
+
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const isBatch = Array.isArray(uid);
+
+    // Move log (IMAP_MCP_MOVE_LOG): capture envelopes before the move, since UIDs change after it.
+    const logPath = getMoveLogPath();
+    const uidArray: number[] = isBatch ? (uid as number[]) : [uid as number];
+    let envelopes = new Map<number, { from: string; subject: string; date: string; messageId: string }>();
+    let envelopeWarning: string | null = null;
+    if (logPath) {
+      try {
+        envelopes = await imapService.fetchEnvelopesForUids(accountId, folder, uidArray);
+      } catch (err) {
+        envelopeWarning = `Could not read headers for the move log: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+    const accountLabel = (accountManager as any).getAccount?.(accountId)?.name ?? accountId;
+    const writeLog = async (outcomes: Array<{ uid: number; newUid?: number; error?: string }>): Promise<string | undefined> => {
+      if (!logPath) return undefined;
+      const now = new Date().toISOString();
+      const rows: MoveLogRow[] = outcomes.map(o => {
+        const h = envelopes.get(o.uid);
+        return {
+          timestamp_utc: now,
+          account: accountLabel,
+          source_folder: folder,
+          uid: o.uid,
+          target_folder: targetFolder,
+          new_uid: o.newUid,
+          status: o.error ? 'failed' : 'moved',
+          error: o.error,
+          from: h?.from,
+          subject: h?.subject,
+          date: h?.date,
+          message_id: h?.messageId,
+          reason,
+        };
+      });
+      const writeError = await appendMoveLog(logPath, rows);
+      const warning = [envelopeWarning, writeError ? `Move log not written: ${writeError}` : null].filter(Boolean).join('; ');
+      return warning || undefined;
+    };
+    const logFields = (warning: string | undefined) =>
+      logPath ? { logged: !warning, ...(warning ? { logWarning: warning } : {}) } : {};
+
     try {
       const result = await imapService.moveEmail(accountId, folder, uid, targetFolder, {
         createDestinationIfMissing,
@@ -859,6 +901,7 @@ export function emailTools(
             uidMapObj[String(srcUid)] = destUid;
           }
         }
+        const singleWarning = await writeLog([{ uid: uid as number, newUid: single.uidMap?.get(uid as number) }]);
         return {
           content: [{
             type: 'text',
@@ -868,6 +911,7 @@ export function emailTools(
               destination: single.destination,
               destinationCreated: single.destinationCreated,
               uidMap: Object.keys(uidMapObj).length > 0 ? uidMapObj : undefined,
+              ...logFields(singleWarning),
             }, null, 2)
           }]
         };
@@ -877,6 +921,11 @@ export function emailTools(
       const batch = result as { destination: string; destinationCreated?: boolean; results: Array<{ uid: number; destination: string; uidMap?: Record<number, number>; error?: string }> };
       const succeeded = batch.results.filter(r => !r.error);
       const failed = batch.results.filter(r => r.error);
+      const batchWarning = await writeLog(batch.results.map(r => ({
+        uid: r.uid,
+        newUid: r.uidMap ? (r.uidMap as Record<number, number>)[r.uid] : undefined,
+        error: r.error,
+      })));
       return {
         content: [{
           type: 'text',
@@ -890,10 +939,15 @@ export function emailTools(
             failedCount: failed.length,
             results: batch.results,
             ...(failed.length > 0 ? { errors: failed.map(f => ({ uid: f.uid, error: f.error })) } : {}),
+            ...logFields(batchWarning),
           }, null, 2)
         }]
       };
     } catch (err) {
+      const errorWarning = await writeLog(uidArray.map(u => ({
+        uid: u,
+        error: err instanceof Error ? err.message : 'Unknown error',
+      })));
       return {
         content: [{
           type: 'text',
@@ -901,6 +955,7 @@ export function emailTools(
             success: false,
             message: `Failed to move email ${uid} from ${folder} to ${targetFolder}`,
             error: err instanceof Error ? err.message : 'Unknown error',
+            ...logFields(errorWarning),
           }, null, 2)
         }]
       };
@@ -1205,7 +1260,7 @@ export function emailTools(
 
   // Reply to email tool
   server.registerTool('imap_reply_to_email', {
-    description: 'Reply to an existing email identified by folder + uid. Automatically sets the recipient to the original sender, prefixes the subject with "Re:", and preserves threading (In-Reply-To/References). Set replyAll to also include the original To (and Cc as Cc), excluding the account\'s own address; a Reply-To header on the original is honoured. Use this instead of imap_send_email whenever the user is responding to a message already in a mailbox. Account defaultBcc addresses are always BCC\'d when configured.',
+    description: 'Reply to an existing email identified by folder + uid. Automatically sets the recipient to the original sender, prefixes the subject with "Re:" unless it already starts with Re: or AW: (any case, optional space before the colon), and preserves threading (In-Reply-To/References). Set replyAll to also include the original To (and Cc as Cc), excluding the account\'s own address; a Reply-To header on the original is honoured. cc adds further recipients without breaking the thread. Use this instead of imap_send_email whenever the user is responding to a message already in a mailbox. Account defaultBcc addresses are always BCC\'d when configured.',
     inputSchema: {
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
@@ -1215,10 +1270,11 @@ export function emailTools(
       html: z.string().optional().describe('HTML reply content'),
       body: z.string().optional().describe("Alias for 'text' (backward-compat)"),
       replyAll: z.boolean().default(false).describe('Reply to all recipients'),
+      cc: addressList('cc', 'Additional CC recipients. Either an array of addresses or a single comma-separated string; merged with the replyAll Cc, duplicates and the account\'s own addresses are dropped.').optional(),
       bcc: bccSchema,
       attachments: z.array(attachmentSchema).optional().describe('Email attachments'),
     }
-  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, text, html, body, replyAll, bcc, attachments }) => {
+  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, text, html, body, replyAll, cc, bcc, attachments }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const account = await accountManager.getAccount(accountId);
     if (!account) {
@@ -1232,17 +1288,15 @@ export function emailTools(
     // Reply: To = Reply-To or From. replyAll: also the original To, and Cc =
     // the original Cc, minus our own address(es) — including configured
     // send-as aliases — and duplicates.
-    const { to: replyRecipients, cc: replyCc } = buildReplyRecipients(
-      originalEmail,
-      [...allowedFromAddresses(account)],
-      replyAll,
-    );
+    const ownAddresses = [...allowedFromAddresses(account)];
+    const { to: replyRecipients, cc: originalCc } = buildReplyRecipients(originalEmail, ownAddresses, replyAll);
+    const replyCc = [...originalCc, ...extraRecipients([...replyRecipients, ...originalCc], cc, ownAddresses)];
 
     const emailComposer = {
       from: resolveFrom(account, from),
       to: replyRecipients,
       cc: replyCc.length > 0 ? replyCc : undefined,
-      subject: originalEmail.subject.startsWith('Re: ') ? originalEmail.subject : `Re: ${originalEmail.subject}`,
+      subject: replySubject(originalEmail.subject),
       text: text ?? body,
       html,
       bcc: resolveBcc(account, bcc),
@@ -1273,19 +1327,20 @@ export function emailTools(
 
   // Forward email tool
   server.registerTool('imap_forward_email', {
-    description: 'Forward an existing email (folder + uid) to new recipients, quoting the original message and headers. Optionally include the original attachments. Use when the user wants to pass an existing message on to someone else; use imap_reply_to_email instead to respond to the sender. Account defaultBcc addresses are always BCC\'d when configured.',
+    description: 'Forward an existing email (folder + uid) to new recipients, quoting the original message and headers. The subject gets a "Fwd:" prefix unless it already starts with Fwd:, FW: or WG: (any case, optional space before the colon). Optionally include the original attachments. Use when the user wants to pass an existing message on to someone else; use imap_reply_to_email instead to respond to the sender. Account defaultBcc addresses are always BCC\'d when configured.',
     inputSchema: {
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
       folder: z.string().default('INBOX').describe('Folder containing the original email'),
       uid: z.coerce.number().describe('UID of the email to forward'),
       to: addressList('to', 'Forward to email address(es). Either an array of addresses or a single comma-separated string.').nonoptional(),
+      cc: addressList('cc', 'CC recipients. Either an array of addresses or a single comma-separated string; addresses already in To and the account\'s own addresses are dropped.').optional(),
       text: z.string().optional().describe('Additional text to include'),
       body: z.string().optional().describe("Alias for 'text' (backward-compat)"),
       bcc: bccSchema,
       includeAttachments: z.boolean().default(true).describe('Include original attachments'),
     }
-  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, to, text, body, bcc, includeAttachments }) => {
+  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, to, cc, text, body, bcc, includeAttachments }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const account = await accountManager.getAccount(accountId);
     if (!account) {
@@ -1297,7 +1352,6 @@ export function emailTools(
 
     // Prepare forwarded content
     const forwardHeader = `\n\n---------- Forwarded message ----------\nFrom: ${originalEmail.from}\nDate: ${originalEmail.date.toLocaleString()}\nSubject: ${originalEmail.subject}\nTo: ${originalEmail.to.join(', ')}\n\n`;
-
     // Handle original attachments if requested
     let allAttachments: EmailAttachment[] | undefined;
     if (includeAttachments && originalEmail.attachments?.length) {
@@ -1305,10 +1359,17 @@ export function emailTools(
       allAttachments = toEmailAttachments(originalAttachments);
     }
 
+    // Without cc nothing is parsed or normalized: To goes out exactly as given
+    // (an empty named group is valid for a Bcc-only forward). With cc, only the
+    // cc is parsed and deduped against To and the account's own addresses.
+    const forwardTo = to;
+    const forwardCc = cc === undefined ? [] : extraRecipients([to].flat(), cc, [...allowedFromAddresses(account)]);
+
     const emailComposer: EmailComposer = {
       from: resolveFrom(account, from),
-      to,
-      subject: originalEmail.subject.startsWith('Fwd: ') ? originalEmail.subject : `Fwd: ${originalEmail.subject}`,
+      to: forwardTo,
+      cc: forwardCc.length > 0 ? forwardCc : undefined,
+      subject: forwardSubject(originalEmail.subject),
       text: (text ?? body ?? '') + forwardHeader + (originalEmail.textContent || ''),
       html: originalEmail.htmlContent,
       bcc: resolveBcc(account, bcc),
