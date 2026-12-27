@@ -5,12 +5,7 @@ import { SmtpService } from '../services/smtp-service.js';
 import { selectSearchFolders } from '../utils/search-folders.js';
 import { parseSerializedArray } from '../utils/array-input.js';
 import { mergeBcc } from '../utils/default-bcc.js';
-import {
-  generateReplySubject,
-  generateForwardSubject,
-  composeReplyBody,
-  composeForwardBody
-} from '../utils/reply-forward-helpers.js';
+import { composeForwardBody } from '../utils/reply-forward-helpers.js';
 import { allowedFromAddresses, resolveFrom } from '../utils/send-as.js';
 import { buildReferences, buildReplyRecipients, extraRecipients } from '../utils/reply-headers.js';
 import { appendMoveLog, getMoveLogPath, type MoveLogRow } from '../utils/move-log.js';
@@ -1352,20 +1347,14 @@ export function emailTools(
 
     // Prepare forwarded content
     const forwardHeader = `\n\n---------- Forwarded message ----------\nFrom: ${originalEmail.from}\nDate: ${originalEmail.date.toLocaleString()}\nSubject: ${originalEmail.subject}\nTo: ${originalEmail.to.join(', ')}\n\n`;
-    // Handle original attachments if requested
-    let allAttachments: EmailAttachment[] | undefined;
-    if (includeAttachments && originalEmail.attachments?.length) {
-      const originalAttachments = await imapService.getAllAttachments(accountId, folder, uid);
-      allAttachments = toEmailAttachments(originalAttachments);
-    }
-
+    
     // Without cc nothing is parsed or normalized: To goes out exactly as given
     // (an empty named group is valid for a Bcc-only forward). With cc, only the
     // cc is parsed and deduped against To and the account's own addresses.
     const forwardTo = to;
     const forwardCc = cc === undefined ? [] : extraRecipients([to].flat(), cc, [...allowedFromAddresses(account)]);
 
-    const emailComposer: EmailComposer = {
+    const emailComposer = {
       from: resolveFrom(account, from),
       to: forwardTo,
       cc: forwardCc.length > 0 ? forwardCc : undefined,
@@ -1374,7 +1363,6 @@ export function emailTools(
       html: originalEmail.htmlContent,
       bcc: resolveBcc(account, bcc),
       references: originalEmail.messageId,
-      attachments: allAttachments,
     };
 
     const { messageId, rawMessage } = await smtpService.sendEmail(accountId, account, emailComposer);
@@ -1390,86 +1378,6 @@ export function emailTools(
           messageId,
           ...sentSaveFields(sentSave),
           message: `Email forwarded successfully${sentSaveSuffix(sentSave)}`,
-        }, null, 2)
-      }]
-    };
-  });
-
-  // Save reply draft tool
-  server.registerTool('imap_save_reply_draft', {
-    description: 'Save a reply to an existing email as a draft in the Drafts folder (no send, IMAP only). Automatically sets recipients based on the original sender (and all recipients if replyAll), prefixes the subject with "Re:", and preserves threading (In-Reply-To/References). Use this when the user wants to compose a reply as a draft without sending. Account defaultBcc addresses are applied when configured. New content appears first, followed by quoted original when includeQuotedOriginal is true.',
-    inputSchema: {
-      ...accountSelector,
-      from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
-      folder: z.string().default('INBOX').describe('Folder containing the original email'),
-      uid: z.coerce.number().describe('UID of the email to reply to'),
-      text: z.string().optional().describe('Plain text reply content'),
-      html: z.string().optional().describe('HTML reply content'),
-      body: z.string().optional().describe("Alias for 'text' (backward-compat)"),
-      replyAll: z.boolean().default(false).describe('Reply to all recipients'),
-      bcc: bccSchema,
-      includeQuotedOriginal: z.boolean().default(true).describe('Include quoted original message content'),
-      attachments: z.array(attachmentSchema).optional().describe('Additional email attachments'),
-      draftFolder: z.string().optional().describe('Override the Drafts folder name (defaults to auto-detected Drafts folder)'),
-    }
-  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, text, html, body, replyAll, bcc, includeQuotedOriginal, attachments, draftFolder }) => {
-    const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
-    const account = await accountManager.getAccount(accountId);
-    if (!account) {
-      throw new Error(`Account ${accountId} not found`);
-    }
-
-    const resolvedFrom = resolveFrom(account, from);
-    const normalizedAttachments = await normalizeAttachments(attachments as AttachmentInput[] | undefined);
-
-    const originalEmail = await imapService.getEmailContentForDraft(accountId, folder, uid);
-    const recipients = buildReplyRecipients(
-      originalEmail,
-      [...allowedFromAddresses(account)],
-      replyAll,
-    );
-    const referencesChain = buildReferences(originalEmail);
-    const { text: replyText, html: replyHtml } = composeReplyBody(
-      text ?? body,
-      html,
-      originalEmail,
-      includeQuotedOriginal
-    );
-
-    const emailComposer = {
-      from: resolvedFrom,
-      to: recipients.to,
-      subject: generateReplySubject(originalEmail.subject),
-      text: replyText,
-      html: replyHtml,
-      cc: recipients.cc.length > 0 ? recipients.cc : undefined,
-      bcc: resolveBcc(account, bcc),
-      replyTo: undefined, // Let From header handle replies
-      inReplyTo: originalEmail.messageId,
-      references: referencesChain,
-      attachments: normalizedAttachments.attachments,
-    };
-
-    const rawMessage = await smtpService.composeRaw(account, emailComposer);
-    const destinationFolder = draftFolder ?? await imapService.findDraftsFolder(accountId);
-    if (!destinationFolder) {
-      throw new Error('No Drafts folder found. Tried: Drafts, Draft, INBOX.Drafts, INBOX.Draft, [Gmail]/Drafts. Pass `draftFolder` to override.');
-    }
-
-    const appended = await imapService.appendMessage(accountId, destinationFolder, rawMessage, ['\\Draft', '\\Seen']);
-    if (!appended) {
-      throw new Error(`Failed to append reply draft to folder "${destinationFolder}"`);
-    }
-
-    return {
-      content: [{
-        type: 'text',
-        text: JSON.stringify({
-          success: true,
-          folder: destinationFolder,
-          attachmentCount: normalizedAttachments.diagnostics.length,
-          attachmentDiagnostics: normalizedAttachments.diagnostics,
-          message: `Reply draft saved to "${destinationFolder}"`,
         }, null, 2)
       }]
     };
@@ -1517,27 +1425,29 @@ export function emailTools(
     if (includeAttachments && originalEmail.attachments?.length) {
       const originalAttachments = await imapService.getAllAttachments(accountId, folder, uid);
       const forwardedOriginalAttachments = toEmailAttachments(originalAttachments);
+      // Original attachments are prepended to the MIME parts, so diagnostic
+      // indices must reflect that actual order: originals first (0..m-1),
+      // then the caller-supplied attachments shifted by m.
+      const originalCount = forwardedOriginalAttachments.length;
       allAttachments = [...forwardedOriginalAttachments, ...allAttachments];
-
-      // Add diagnostics for original attachments
-      originalAttachments.forEach((att, index) => {
-        const baseIndex = normalizedAttachments.diagnostics.length + index;
-        allDiagnostics.push({
-          index: baseIndex,
+      allDiagnostics = [
+        ...originalAttachments.map((att, index): AttachmentDiagnostic => ({
+          index,
           filename: att.filename,
           contentType: att.contentType,
           size: att.size,
           source: 'original' as const,
           contentDisposition: att.contentDisposition === 'inline' ? 'inline' : 'attachment',
           cid: att.cid,
-        });
-      });
+        })),
+        ...allDiagnostics.map((diagnostic) => ({ ...diagnostic, index: diagnostic.index + originalCount })),
+      ];
     }
 
     const emailComposer: EmailComposer = {
       from: resolvedFrom,
       to,
-      subject: generateForwardSubject(originalEmail.subject),
+      subject: forwardSubject(originalEmail.subject),
       text: forwardText,
       html: forwardHtml,
       cc: undefined,

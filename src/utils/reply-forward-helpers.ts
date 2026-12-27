@@ -114,113 +114,6 @@ function cleanSafeLinks(html: string): string {
 }
 
 /**
- * Generate reply subject with proper "Re:" prefixing.
- * Avoids accumulating multiple "Re:" prefixes.
- */
-export function generateReplySubject(originalSubject: string): string {
-  const trimmed = originalSubject.trim();
-  if (trimmed.startsWith('Re: ') || trimmed.startsWith('re: ') || trimmed.startsWith('RE: ')) {
-    return trimmed;
-  }
-  return `Re: ${trimmed}`;
-}
-
-/**
- * Generate forward subject with proper "Fwd:" prefixing.
- * Avoids accumulating multiple "Fwd:" prefixes.
- */
-export function generateForwardSubject(originalSubject: string): string {
-  const trimmed = originalSubject.trim();
-  if (trimmed.startsWith('Fwd: ') || trimmed.startsWith('fwd: ') || trimmed.startsWith('FWD: ')) {
-    return trimmed;
-  }
-  return `Fwd: ${trimmed}`;
-}
-
-/**
- * Compose reply body with conventional attribution and quoting.
- * New content appears first, followed by quoted original when requested.
- */
-export function composeReplyBody(
-  newText: string | undefined,
-  newHtml: string | undefined,
-  originalEmail: EmailContent,
-  includeQuotedOriginal: boolean
-): { text: string; html: string | undefined } {
-  const newContentText = newText ?? '';
-  const newContentHtml = newHtml;
-
-  if (!includeQuotedOriginal) {
-    return {
-      text: newContentText,
-      html: newContentHtml
-    };
-  }
-
-  // Get clean text for quoting
-  // - For multipart messages with genuine text/plain: use textContent directly
-  // - For HTML-only messages: derive clean text from textAsHtml to avoid synthesized artifacts
-  // - Fallback to htmlContent (raw HTML) when textAsHtml is unavailable or empty (e.g., multipart/mixed with text/html + attachment)
-  const cleanTextAsHtml = hasMeaningfulHtml(originalEmail.textAsHtml)
-    ? cleanSafeLinks(originalEmail.textAsHtml)
-    : undefined;
-  const cleanHtmlContent = originalEmail.htmlContent ? cleanSafeLinks(originalEmail.htmlContent) : undefined;
-  const cleanHtml = cleanTextAsHtml || cleanHtmlContent; // Reuse for HTML quoting
-  const originalTextForQuoting = isHtmlOnlyMessage(originalEmail)
-    ? (cleanTextAsHtml ? htmlToText(cleanTextAsHtml, { wordwrap: false, limits: { maxDepth: 1000 } })
-       : (cleanHtmlContent ? htmlToText(cleanHtmlContent, { wordwrap: false, limits: { maxDepth: 1000 } })
-          : ""))
-    : (originalEmail.textContent || "");
-
-  // Attribution with no artificial separator - use escaped values
-  const escapedFrom = escapeHtmlText(originalEmail.from);
-  const attributionLine = `\n\nOn ${originalEmail.date.toLocaleString()}, ${originalEmail.from} wrote:`;
-  
-  // Quote each line of original content with "> " prefix
-  const quotedOriginalText = originalTextForQuoting
-    .split('\n')
-    .map(line => (line.trim() ? `> ${line}` : '>'))
-    .join('\n');
-
-  const fullText = newContentText + attributionLine + '\n' + quotedOriginalText;
-
-  // Build HTML content if HTML was provided or if we have clean HTML to quote
-  let fullHtml: string | undefined;
-
-  if (newContentHtml) {
-    // Attribution with no artificial separator - use escaped values
-    const attributionHtml = `<p>On ${escapeHtmlText(originalEmail.date.toLocaleString())}, ${escapedFrom} wrote:</p>`;
-    // Use cleanHtml (textAsHtml preferred, htmlContent as fallback)
-    const quotedHtml = cleanHtml
-      ? `<blockquote type="cite">${cleanHtml}</blockquote>`
-      : (originalEmail.textContent
-         ? `<blockquote type="cite">${escapeHtmlText(originalEmail.textContent).replace(/\n/g, '<br/>')}</blockquote>`
-         : '');
-    fullHtml = `${newContentHtml}${attributionHtml}${quotedHtml}`;
-  } else if (newContentText) {
-    // If no HTML provided, create basic HTML with paragraph preservation
-    const attributionHtml = `<p>On ${escapeHtmlText(originalEmail.date.toLocaleString())}, ${escapedFrom} wrote:</p>`;
-    // Use cleanHtml (textAsHtml preferred, htmlContent as fallback)
-    const quotedHtml = cleanHtml
-      ? `<blockquote type="cite">${cleanHtml}</blockquote>`
-      : (originalEmail.textContent
-         ? `<blockquote type="cite">${escapeHtmlText(originalEmail.textContent).replace(/\n/g, '<br/>')}</blockquote>`
-         : '');
-    // Preserve paragraphs from newContentText: double newlines -> separate <p>
-    const paragraphs = newContentText
-      .split('\n\n')
-      .map(p => `<p>${escapeHtmlText(p).replace(/\n/g, '<br/>')}</p>`)
-      .join('');
-    fullHtml = `${paragraphs}${attributionHtml}${quotedHtml}`;
-  }
-
-  return {
-    text: fullText,
-    html: fullHtml
-  };
-}
-
-/**
  * Compose forwarded message body with conventional header block.
  * New content appears first, followed by forwarded message header and original content.
  */
@@ -230,7 +123,9 @@ export function composeForwardBody(
   originalEmail: EmailContent,
   includeQuotedOriginal: boolean
 ): { text: string; html: string | undefined } {
-  const newContentText = newText ?? '';
+  // When the caller supplies only HTML, derive the plain-text content from it
+  // so the caller's new message also appears in the text/plain MIME part.
+  const newContentText = newText || (newHtml ? htmlToText(newHtml, { wordwrap: false, limits: { maxDepth: 1000 } }) : '');
   const newContentHtml = newHtml;
 
   if (!includeQuotedOriginal) {

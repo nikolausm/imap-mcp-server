@@ -8,14 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `imap_save_reply_draft` tool — save a reply to an existing email as a draft without sending (IMAP only, no SMTP required). Supports reply/reply-all, proper threading (In-Reply-To/References), quoted original content, and all standard reply parameters.
-- `imap_save_forward_draft` tool — save a forward of an existing email as a draft without sending (IMAP only, no SMTP required). Supports forwarding with header block, original content quoting, and optional HTML content.
-- Shared helper module `src/utils/reply-forward-helpers.ts` for message preparation logic reused by both new draft tools.
+- `imap_save_forward_draft` tool — save a forward of an existing email as a draft without sending (IMAP only, no SMTP required). Supports forwarding with header block, original content quoting, optional HTML content, and original message attachments.
+- Shared helper module `src/utils/reply-forward-helpers.ts` for message preparation logic used by the new draft tool.
 
-Both new tools enable **draft-only workflows** where users can compose replies and forwards without requiring SMTP configuration, allowing fine-grained capability control through `IMAP_MCP_ENABLED_TOOLS`.
+The new tool enables **draft-only workflows** where users can compose forwards without requiring SMTP configuration, allowing fine-grained capability control through `IMAP_MCP_ENABLED_TOOLS`.
 
 ### Changed
-- `imap_forward_email` now includes original message attachments by default (use `includeAttachments: false` to opt out).
+- `imap_save_forward_draft` prefixes the subject with the shared `forwardSubject()` helper (recognizes Fwd:/FW:/WG: in any case), consistent with `imap_forward_email`.
+
+### Fixed
+- `imap_save_forward_draft` attachment diagnostics now report indices that match the actual attachment order (original attachments first, then caller-supplied attachments).
+- When only HTML content is supplied, `imap_save_forward_draft` derives the text/plain part from it so the caller's new message appears in both MIME parts.
 
 ## [2.4.0] - 2026-12-27
 

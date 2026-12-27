@@ -718,7 +718,6 @@ sending, drafts, replies, and forwards.
   - includeAttachments: Include original message attachments (default: true; set to false to opt out)
   ```
 
-- **imap_save_reply_draft**: Save a reply to an existing email as a draft in the Drafts folder (IMAP only, no SMTP required). Automatically sets recipients based on the original sender (and all recipients if replyAll), prefixes the subject with "Re:", and preserves threading (In-Reply-To/References). New content appears first, followed by quoted original when `includeQuotedOriginal` is true.
   ```
   Parameters:
   - accountId: Account ID
@@ -757,7 +756,7 @@ Both draft tools are **IMAP-only** and do not require SMTP configuration. They w
 
 Example allowlist configuration for draft-only access (excludes all send functionality):
 ```
-imap_search_emails,imap_get_email,imap_get_latest_emails,imap_save_reply_draft,imap_save_forward_draft,imap_save_draft
+imap_search_emails,imap_get_email,imap_get_latest_emails,imap_save_forward_draft,imap_save_draft
 ```
 
 ### Folder Operations

@@ -1,12 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import {
-  generateReplySubject,
-  generateForwardSubject,
-  composeReplyBody,
-  composeForwardBody
-} from '../src/utils/reply-forward-helpers.js';
+import { composeForwardBody } from '../src/utils/reply-forward-helpers.js';
 
 const mockDate = new Date('2026-01-01T12:00:00Z');
 
@@ -33,62 +28,12 @@ const mockAccount = {
   defaultBcc: ['archive@example.com']
 };
 
-describe('Reply/Forward Draft Helpers', () => {
+describe('Forward Draft Helpers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  describe('Subject generation', () => {
-    it('should generate Reply subject with Re: prefix', () => {
-      expect(generateReplySubject('Hello')).toBe('Re: Hello');
-      expect(generateReplySubject('Test Subject')).toBe('Re: Test Subject');
-    });
-
-    it('should not duplicate Re: prefix', () => {
-      expect(generateReplySubject('Re: Hello')).toBe('Re: Hello');
-      expect(generateReplySubject('re: Hello')).toBe('re: Hello');
-      expect(generateReplySubject('RE: Hello')).toBe('RE: Hello');
-      expect(generateReplySubject('Re: Re: Hello')).toBe('Re: Re: Hello');
-    });
-
-    it('should generate Forward subject with Fwd: prefix', () => {
-      expect(generateForwardSubject('Hello')).toBe('Fwd: Hello');
-      expect(generateForwardSubject('Important')).toBe('Fwd: Important');
-    });
-
-    it('should not duplicate Fwd: prefix', () => {
-      expect(generateForwardSubject('Fwd: Hello')).toBe('Fwd: Hello');
-      expect(generateForwardSubject('fwd: Hello')).toBe('fwd: Hello');
-      expect(generateForwardSubject('FWD: Hello')).toBe('FWD: Hello');
-    });
-  });
-
-  // NOTE: buildReferences and buildReplyRecipients unit tests are covered upstream
-  // in tests/reply-all.test.ts. We keep only integration tests that verify our draft
-  // tools use these helpers correctly.
-
   describe('Body composition', () => {
-    it('should compose reply body with quoted original', () => {
-      const result = composeReplyBody('My reply', undefined, mockOriginalEmail, true);
-
-      expect(result.text).toContain('My reply');
-      expect(result.text).toContain('On');
-      expect(result.text).toContain('sender@example.com');
-      expect(result.text).toContain('Original message');
-      // Should have quoted lines
-      expect(result.text).toContain('> Original message');
-      // Should NOT have artificial separator
-      expect(result.text).not.toContain('--=');
-      expect(result.text).not.toContain('---');
-    });
-
-    it('should compose reply body without quoted original', () => {
-      const result = composeReplyBody('My reply', undefined, mockOriginalEmail, false);
-
-      expect(result.text).toBe('My reply');
-      expect(result.text).not.toContain('Original message');
-    });
-
     it('should compose forward body with header block', () => {
       const result = composeForwardBody('Please see this', undefined, mockOriginalEmail, true);
 
@@ -117,20 +62,26 @@ describe('Reply/Forward Draft Helpers', () => {
     });
 
     it('should handle empty new content', () => {
-      const result1 = composeReplyBody('', undefined, mockOriginalEmail, true);
-      const result2 = composeForwardBody('', undefined, mockOriginalEmail, true);
+      const result = composeForwardBody('', undefined, mockOriginalEmail, true);
 
       // Should still include quoted content even with empty new content
-      expect(result1.text).toContain('Original message');
-      expect(result2.text).toContain('Original message');
+      expect(result.text).toContain('Original message');
     });
 
     it('should handle undefined new content', () => {
-      const result1 = composeReplyBody(undefined, undefined, mockOriginalEmail, true);
-      const result2 = composeForwardBody(undefined, undefined, mockOriginalEmail, true);
+      const result = composeForwardBody(undefined, undefined, mockOriginalEmail, true);
 
-      expect(result1.text).toContain('Original message');
-      expect(result2.text).toContain('Original message');
+      expect(result.text).toContain('Original message');
+    });
+
+    it('should derive the text part from HTML when only HTML new content is supplied', () => {
+      const withQuoted = composeForwardBody(undefined, '<p>Caller HTML content</p>', mockOriginalEmail, true);
+      expect(withQuoted.text).toContain('Caller HTML content');
+      expect(withQuoted.text).toContain('---------- Forwarded message ----------');
+
+      const withoutQuoted = composeForwardBody(undefined, '<p>Caller HTML content</p>', mockOriginalEmail, false);
+      expect(withoutQuoted.text).toContain('Caller HTML content');
+      expect(withoutQuoted.text).not.toContain('Forwarded message');
     });
   });
 
@@ -139,20 +90,6 @@ describe('Reply/Forward Draft Helpers', () => {
     // markup (~2000+ levels), which untrusted email HTML can reach through the
     // quoting path. limits.maxDepth bounds the walk, mirroring the mitigation
     // mailparser applies to its own HTML-to-text conversion.
-    it('should complete reply conversion for deeply nested HTML-only email without stack overflow', () => {
-      const deepHtml = '<div>'.repeat(10000) + 'Deep content' + '</div>'.repeat(10000);
-      const base = { ...mockOriginalEmail, headers: { 'content-type': 'text/html' }, textContent: undefined };
-
-      // htmlContent fallback branch (textAsHtml unavailable)
-      const viaHtmlContent = composeReplyBody('My reply', undefined, { ...base, textAsHtml: undefined, htmlContent: deepHtml }, true);
-      expect(viaHtmlContent.text).toContain('My reply');
-      expect(viaHtmlContent.text).toContain('sender@example.com');
-
-      // textAsHtml branch
-      const viaTextAsHtml = composeReplyBody('My reply', undefined, { ...base, textAsHtml: deepHtml, htmlContent: undefined }, true);
-      expect(viaTextAsHtml.text).toContain('My reply');
-    });
-
     it('should complete forward conversion for deeply nested HTML-only email without stack overflow', () => {
       const deepHtml = '<div>'.repeat(10000) + 'Deep content' + '</div>'.repeat(10000);
       const base = { ...mockOriginalEmail, headers: { 'content-type': 'text/html' }, textContent: undefined };
@@ -230,7 +167,7 @@ describe('Reply/Forward Draft Helpers', () => {
       expect(email.textContent).toContain('HTML only content');
       expect(email.htmlContent).toBeDefined();
 
-      const result = composeReplyBody('Reply', undefined, email, true);
+      const result = composeForwardBody('Reply', undefined, email, true);
       expect(result.text).toContain('Reply');
       expect(result.text).toContain('HTML only content');
     });
@@ -256,7 +193,7 @@ Content-Type: text/html
       expect(email.textContent).toContain('Plain text version');
       expect(email.htmlContent).toBeDefined();
 
-      const result = composeReplyBody('Reply', undefined, email, true);
+      const result = composeForwardBody('Reply', undefined, email, true);
       expect(result.text).toContain('Reply');
       expect(result.text).toContain('Plain text version');
     });
@@ -285,7 +222,7 @@ iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAA
       expect(email.htmlContent).toBeDefined();
       expect(email.textAsHtml).toBeUndefined();
 
-      const result = composeReplyBody('Reply', undefined, email, true);
+      const result = composeForwardBody('Reply', undefined, email, true);
       expect(result.text).toContain('Reply');
       // Body should be included via htmlContent fallback
       expect(result.text).toContain('HTML with image');
@@ -316,7 +253,7 @@ JVBERi0xLjQKJcOkw0zrBEY:
       expect(email.htmlContent).toBeDefined();
       expect(email.textAsHtml).toBeUndefined();
 
-      const result = composeReplyBody('Reply', undefined, email, true);
+      const result = composeForwardBody('Reply', undefined, email, true);
       expect(result.text).toContain('Reply');
       // Body should be included via htmlContent fallback
       expect(result.text).toContain('HTML content only');
@@ -388,7 +325,7 @@ JVBERi0xLjQKJcOkw0zrBEY:
       expect(email.textContent).toContain('Nested plain text content');
       expect(email.htmlContent).toBeDefined();
 
-      const result = composeReplyBody('Reply', undefined, email, true);
+      const result = composeForwardBody('Reply', undefined, email, true);
       expect(result.text).toContain('Reply');
       expect(result.text).toContain('Nested plain text content');
     });
@@ -493,7 +430,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://eur02.safelinks.protection.outlook.com/?url=http%3A%2F%2Fexample.com%2F&data=test">Example</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         expect(result.html).toContain('http://example.com/');
         expect(result.html).not.toContain('safelinks.protection.outlook.com');
@@ -505,7 +442,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://eur02.safelinks.protection.outlook.com/?url=https%3A%2F%2Fsecure.example.com%2Fpage&data=test">Secure</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         expect(result.html).toContain('https://secure.example.com/page');
         expect(result.html).not.toContain('safelinks.protection.outlook.com');
@@ -518,7 +455,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://eur02.safelinks.protection.outlook.com/?url=javascript%3Aalert%281%29&data=test">Click</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         // Should NOT be unwrapped - still contains SafeLink domain
         expect(result.html).toContain('safelinks.protection.outlook.com');
@@ -531,7 +468,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://eur02.safelinks.protection.outlook.com/?url=data%3Atext%2Fhtml%2C%3Cscript%3Ealert%281%29%3C%2Fscript%3E&data=test">Click</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         // Should NOT be unwrapped - still contains SafeLink domain
         expect(result.html).toContain('safelinks.protection.outlook.com');
@@ -545,7 +482,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://eur02.safelinks.protection.outlook.com/?url=https%3A%2F%2Fsocial.example.com&data=test">Visit our social media page</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         expect(result.html).toContain('social.example.com');
         expect(result.html).toContain('Visit our social media page');
@@ -558,7 +495,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://www.example.com">Example Website</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         expect(result.html).toContain('https://www.example.com');
         expect(result.html).toContain('Example Website');
@@ -570,7 +507,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://eur02.safelinks.protection.outlook.com/?invalid=no-url-param">Broken SafeLink</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         expect(result.html).toContain('safelinks.protection.outlook.com');
       });
@@ -579,7 +516,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
         const source = fs.readFileSync(path.join(__dirname, 'fixtures', 'outlook-safelinks-html-only.eml'), 'utf8');
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Test reply', undefined, email, true);
+        const result = composeForwardBody('Test reply', undefined, email, true);
         expect(result.html).toBeDefined();
         expect(result.html).toContain('http://www.example.com/page');
         expect(result.html).not.toContain('safelinks.protection.outlook.com');
@@ -591,7 +528,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://eur02.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2Fpage%3Ffoo%3D1%26bar%3D2&data=test">Link</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         expect(result.html).toContain('https://example.com/page?foo=1&amp;bar=2');
         expect(result.html).not.toContain('safelinks.protection.outlook.com');
@@ -603,7 +540,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 <p><a href="https://eur02.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2Fmenu&data=test">Fish &amp; Chips</a></p>`;
         const email = await createEmailContentFromSource(source);
 
-        const result = composeReplyBody('Reply', undefined, email, true);
+        const result = composeForwardBody('Reply', undefined, email, true);
         expect(result.html).toBeDefined();
         expect(result.html).toContain('Fish &amp; Chips');
         expect(result.html).not.toContain('Fish &amp;amp; Chips');
@@ -613,13 +550,13 @@ JVBERi0xLjQKJcOkw0zrBEY2
   });
 
   describe('HTML escaping', () => {
-    it('should escape hostile from address in reply HTML', () => {
+    it('should escape hostile from address in forward HTML', () => {
       const hostileEmail = {
         ...mockOriginalEmail,
         from: 'Evil <attacker@example.com> & <script>alert(1)</script>'
       };
 
-      const result = composeReplyBody('My reply', undefined, hostileEmail, true);
+      const result = composeForwardBody('My reply', undefined, hostileEmail, true);
       expect(result.html).toBeDefined();
 
       // Should escape hostile content
@@ -655,7 +592,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
         htmlContent: undefined
       };
 
-      const result = composeReplyBody('My reply', undefined, emailWithSpecialChars, true);
+      const result = composeForwardBody('My reply', undefined, emailWithSpecialChars, true);
       expect(result.html).toBeDefined();
 
       // Should escape special characters in fallback text
@@ -665,7 +602,7 @@ JVBERi0xLjQKJcOkw0zrBEY2
 
     it('should escape newContentText with special characters', () => {
       // Need includeQuotedOriginal=true and original content to trigger HTML generation
-      const result = composeReplyBody('A & B < C > D', undefined, mockOriginalEmail, true);
+      const result = composeForwardBody('A & B < C > D', undefined, mockOriginalEmail, true);
       expect(result.html).toBeDefined();
 
       // Should preserve paragraph structure and escape special characters
@@ -783,7 +720,6 @@ describe('Tool Registration', () => {
   it('should not include draft tools in read-only mode', async () => {
     const { READ_ONLY_TOOLS } = await import('../src/tools/index.js');
 
-    expect(READ_ONLY_TOOLS).not.toContain('imap_save_reply_draft');
     expect(READ_ONLY_TOOLS).not.toContain('imap_save_forward_draft');
 
     // But should include read-only tools

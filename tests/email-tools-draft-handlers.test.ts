@@ -2,17 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { emailTools } from '../src/tools/email-tools.js';
 
 /**
- * Handler-level tests for imap_save_reply_draft and imap_save_forward_draft.
- * Covers: actual registered handlers, IMAP-only accounts, composeRaw -> appendMessage flow,
- * no sendEmail, alias-aware self-exclusion, References, Bcc, attachment handling.
+ * Handler-level tests for imap_save_forward_draft.
+ * Covers: actual registered handler, IMAP-only accounts, composeRaw -> appendMessage flow,
+ * no sendEmail, Bcc, attachment handling and diagnostics.
  */
 
-let saveReplyDraftHandler: Function;
 let saveForwardDraftHandler: Function;
 
 const mockServer = {
   registerTool: vi.fn((name: string, _schema: any, handler: Function) => {
-    if (name === 'imap_save_reply_draft') saveReplyDraftHandler = handler;
     if (name === 'imap_save_forward_draft') saveForwardDraftHandler = handler;
   }),
 };
@@ -80,75 +78,6 @@ function registerHandlers() {
   );
 }
 
-describe('imap_save_reply_draft handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    registerHandlers();
-  });
-
-  it('IMAP-only: composeRaw -> appendMessage, never sendEmail; self-exclusion, References, Bcc', async () => {
-    const result = await saveReplyDraftHandler({
-      accountId: 'acc1',
-      folder: 'INBOX',
-      uid: 1,
-      text: 'My reply',
-      replyAll: true,
-      bcc: 'extra@example.com',
-    });
-
-    // Handler invoked, IMAP-only account used
-    expect(mockAccountManager.getAccount).toHaveBeenCalledWith('acc1');
-
-    // composeRaw and appendMessage called
-    expect(mockSmtpService.composeRaw).toHaveBeenCalled();
-    const composeRawCall = mockSmtpService.composeRaw.mock.calls[0];
-    const emailComposer = composeRawCall[1];
-
-    // sendEmail NEVER called
-    expect(mockSmtpService.sendEmail).not.toHaveBeenCalled();
-
-    // Alias-aware self-exclusion: me@example.com excluded from reply-all recipients
-    expect(emailComposer.to).toEqual(['Alice <alice@example.org>', 'Bob <bob@example.org>']);
-    expect(emailComposer.cc).toEqual(['carol@example.org']);
-
-    // Array References preserved
-    expect(emailComposer.references).toEqual(['<m1@example.org>', '<m2@example.org>', '<m3@example.org>']);
-
-    // In-Reply-To set
-    expect(emailComposer.inReplyTo).toBe('<m3@example.org>');
-
-    // Bcc: explicit bcc first, then account defaultBcc (per mergeBcc)
-    expect(emailComposer.bcc).toEqual(['extra@example.com', 'archive@example.com']);
-
-    // appendMessage called with Drafts
-    expect(mockImapService.appendMessage).toHaveBeenCalledWith(
-      'acc1',
-      'Drafts',
-      expect.any(Buffer),
-      ['\\Draft', '\\Seen']
-    );
-
-    const parsed = JSON.parse(result.content[0].text);
-    expect(parsed.success).toBe(true);
-    expect(parsed.message).toContain('Reply draft saved');
-  });
-
-  it('propagates appendMessage failure, still never sendEmail', async () => {
-    mockImapService.appendMessage.mockResolvedValueOnce(false);
-
-    await expect(
-      saveReplyDraftHandler({
-        accountId: 'acc1',
-        folder: 'INBOX',
-        uid: 1,
-        text: 'Reply',
-      })
-    ).rejects.toThrow('Failed to append reply draft');
-
-    expect(mockSmtpService.sendEmail).not.toHaveBeenCalled();
-  });
-});
-
 describe('imap_save_forward_draft handler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -198,6 +127,43 @@ describe('imap_save_forward_draft handler', () => {
     expect(parsed.attachmentCount).toBe(2); // original + caller
   });
 
+  it('reports diagnostic indices matching the actual attachment order (originals first)', async () => {
+    const result = await saveForwardDraftHandler({
+      accountId: 'acc1',
+      folder: 'INBOX',
+      uid: 1,
+      to: 'friend@example.com',
+      includeAttachments: true,
+      attachments: [{ filename: 'new.txt', content: 'dmFuZ2Vy' }],
+    });
+
+    // Actual MIME part order: original attachment first, then caller-supplied
+    const emailComposer = mockSmtpService.composeRaw.mock.calls[0][1];
+    expect(emailComposer.attachments.map((a: any) => a.filename)).toEqual(['file.pdf', 'new.txt']);
+
+    const parsed = JSON.parse(result.content[0].text);
+    expect(parsed.attachmentDiagnostics).toHaveLength(2);
+    expect(parsed.attachmentDiagnostics[0]).toMatchObject({ index: 0, filename: 'file.pdf', source: 'original' });
+    expect(parsed.attachmentDiagnostics[1]).toMatchObject({ index: 1, filename: 'new.txt', source: 'content' });
+  });
+
+  it('derives the text/plain part from caller HTML when only HTML is supplied', async () => {
+    await saveForwardDraftHandler({
+      accountId: 'acc1',
+      folder: 'INBOX',
+      uid: 1,
+      to: 'friend@example.com',
+      html: '<p>CALLER_HTML_MARKER</p>',
+      includeQuotedOriginal: true,
+      includeAttachments: false,
+    });
+
+    const emailComposer = mockSmtpService.composeRaw.mock.calls[0][1];
+    expect(emailComposer.text).toContain('CALLER_HTML_MARKER');
+    expect(emailComposer.text).toContain('---------- Forwarded message ----------');
+    expect(emailComposer.html).toContain('CALLER_HTML_MARKER');
+  });
+
   it('skips original attachments when includeAttachments=false and handles append failure', async () => {
     mockImapService.appendMessage.mockResolvedValueOnce(false);
 
@@ -227,12 +193,10 @@ import { ImapFlow } from 'imapflow';
 
 describe('Real MIME round-trip: content preservation via real parser', () => {
   const realSmtpService = new SmtpService();
-  let realSaveReplyDraftHandler: Function;
   let realSaveForwardDraftHandler: Function;
 
   const realMockServer = {
     registerTool: vi.fn((name: string, _schema: any, handler: Function) => {
-      if (name === 'imap_save_reply_draft') realSaveReplyDraftHandler = handler;
       if (name === 'imap_save_forward_draft') realSaveForwardDraftHandler = handler;
     }),
   };
@@ -276,22 +240,23 @@ describe('Real MIME round-trip: content preservation via real parser', () => {
     );
   });
 
-  it('reply draft round-trip via real parser: HTML-only original survives', async () => {
+  it('forward draft round-trip via real parser: HTML-only original survives', async () => {
     // Stub fetchOne to return synthetic HTML-only raw source
     mockFetchClient.fetchOne.mockResolvedValue({
       source: htmlOnlyRawSource,
       flags: ['\\Seen'],
     });
 
-    await realSaveReplyDraftHandler({
+    await realSaveForwardDraftHandler({
       accountId: 'acc1',
       folder: 'INBOX',
       uid: 1,
-      text: 'My reply',
-      replyAll: true,
+      to: 'friend@example.com',
+      text: 'My forward',
       bcc: 'extra@example.com',
       from: 'alias@example.com',
       includeQuotedOriginal: true,
+      includeAttachments: false,
     });
 
     // Verify appendMessage was called with Drafts
@@ -302,20 +267,17 @@ describe('Real MIME round-trip: content preservation via real parser', () => {
 
     // Verify HTML-only content survives through real parser path
     expect(rawString).toContain('ORIGINAL_HTML_MARKER');
-    expect(rawString).toContain('My reply');
+    expect(rawString).toContain('My forward');
 
     // Verify metadata preserved
     expect(rawString).toContain('From: alias@example.com');
-    expect(rawString).not.toContain('To: me@example.com');
-    expect(rawString).toContain('To: Alice');
-    expect(rawString).toContain('Bob');
+    expect(rawString).toContain('To: friend@example.com');
     expect(rawString).toContain('Bcc: extra@example.com');
     expect(rawString).toContain('archive@example.com');
-    expect(rawString).toContain('References: <ref1@example.com> <ref2@example.com> <test@example.com>');
 
     // Verify via simpleParser
     const parsed = await simpleParser(rawMessage);
-    expect(parsed.text).toContain('My reply');
+    expect(parsed.text).toContain('My forward');
     expect(parsed.text).toContain('ORIGINAL_HTML_MARKER');
   });
 
