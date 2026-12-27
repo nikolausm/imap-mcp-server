@@ -1,5 +1,5 @@
 import type { EmailContent, ImapAccount } from '../types/index.js';
-import { htmlToText } from 'html-to-text';
+import { htmlToMarkdown } from '../services/html-to-markdown.js';
 
 /**
  * Check if an email is HTML-only (no genuine text/plain part).
@@ -125,7 +125,7 @@ export function composeForwardBody(
 ): { text: string; html: string | undefined } {
   // When the caller supplies only HTML, derive the plain-text content from it
   // so the caller's new message also appears in the text/plain MIME part.
-  const newContentText = newText || (newHtml ? htmlToText(newHtml, { wordwrap: false, limits: { maxDepth: 1000 } }) : '');
+  const newContentText = newText || (newHtml ? htmlToMarkdown(newHtml) : '');
   const newContentHtml = newHtml;
 
   if (!includeQuotedOriginal) {
@@ -156,8 +156,8 @@ To: ${originalEmail.to.join(',')}
   const cleanHtmlContent = originalEmail.htmlContent ? cleanSafeLinks(originalEmail.htmlContent) : undefined;
   const cleanHtml = cleanTextAsHtml || cleanHtmlContent; // Reuse for HTML quoting
   const originalTextForQuoting = isHtmlOnlyMessage(originalEmail)
-    ? (cleanTextAsHtml ? htmlToText(cleanTextAsHtml, { wordwrap: false, limits: { maxDepth: 1000 } })
-       : (cleanHtmlContent ? htmlToText(cleanHtmlContent, { wordwrap: false, limits: { maxDepth: 1000 } })
+    ? (cleanTextAsHtml ? htmlToMarkdown(cleanTextAsHtml)
+       : (cleanHtmlContent ? htmlToMarkdown(cleanHtmlContent)
           : ""))
     : (originalEmail.textContent || "");
   const fullText = newContentText + forwardHeaderText + originalTextForQuoting;
