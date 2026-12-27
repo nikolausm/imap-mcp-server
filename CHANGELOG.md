@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-27
+
+No tool was renamed. The new `cc` inputs are optional; `imap_get_unread_count` gains two response fields.
+
+### Added
+- `imap_reply_to_email` and `imap_forward_email` accept an optional `cc` (#219, #220). It is parsed with Nodemailer's address parser, merged with the reply-all Cc, and addresses already in To, duplicates and the account's own addresses are dropped. Without `cc` nothing changes. Tests in `tests/reply-forward-cc.test.ts`.
+
+### Fixed
+- `imap_get_unread_count` no longer reports folders it could not read as `0` unread (#246, #247). Such folders are left out of `byFolder`, every response includes `complete` (true/false) and `failedFolders` (folder names, empty on success), and when `complete` is false `totalUnread` is the subtotal of the folders that were checked. A caller that expected every requested folder as a key in `byFolder` should check `failedFolders`. Tests in `tests/folder-tools-unread-count.test.ts`.
+
 ## [2.3.0] - 2026-12-27
 
 ### Security
