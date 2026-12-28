@@ -104,6 +104,10 @@ interface ConnectionState {
   isConnected: boolean;
 }
 
+// mailparser option missing from @types/mailparser; used like upstream's
+// getReplyQuoteSource, which passes it with a cast.
+type ParserOptions = NonNullable<Parameters<typeof simpleParser>[1]> & { keepCidLinks?: boolean };
+
 interface EmailContentOptions {
   includeAttachmentText?: boolean;
   maxAttachmentTextBytes?: number;
@@ -121,6 +125,10 @@ interface EmailContentOptions {
   // EmailContent. Default false so normal retrieval never carries an additional
   // (uncapped) HTML copy of the message across the MCP boundary.
   includeTextAsHtml?: boolean;
+  // Draft composition only: keep cid: image references in htmlContent instead of
+  // inlining them as data: URIs, so quoted HTML can reference the forwarded inline
+  // attachments (matches upstream's reply-draft quoting). Default false.
+  keepCidLinks?: boolean;
 }
 
 /**
@@ -810,7 +818,7 @@ export class ImapService {
     folderName: string,
     uid: number
   ): Promise<EmailContent> {
-    return this.getEmailContent(accountId, folderName, uid, { bodyFormat: 'html', skipHtmlToText: true, includeTextAsHtml: true });
+    return this.getEmailContent(accountId, folderName, uid, { bodyFormat: 'html', skipHtmlToText: true, includeTextAsHtml: true, keepCidLinks: true });
   }
 
   /**
@@ -840,9 +848,12 @@ export class ImapService {
       bodyMaxLength,
       skipHtmlToText = false,
       includeTextAsHtml = false,
+      keepCidLinks = false,
     } = options;
 
-    const parsed = await simpleParser(source, { skipHtmlToText });
+    const parserOptions: ParserOptions = { skipHtmlToText };
+    if (keepCidLinks) parserOptions.keepCidLinks = true;
+    const parsed = await simpleParser(source, parserOptions);
     const flagArray = Array.from(flags || []) as string[];
 
     const cap = (s: string | undefined): string | undefined => {

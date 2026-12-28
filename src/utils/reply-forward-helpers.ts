@@ -1,5 +1,5 @@
-import type { EmailContent, ImapAccount } from '../types/index.js';
-import { htmlToPlainText } from './html-to-plain-text.js';
+import type { EmailContent } from '../types/index.js';
+import { htmlToPlainText, stripHtmlTags } from './html-to-plain-text.js';
 import { formatSent } from './reply-quote.js';
 
 /**
@@ -43,7 +43,7 @@ function isHtmlOnlyMessage(email: EmailContent): boolean {
 function hasMeaningfulHtml(html: string | undefined): html is string {
   if (!html) return false;
   // Remove all HTML tags and check if there's any non-whitespace content
-  const textOnly = html.replace(/<[^>]*>/g, '');
+  const textOnly = stripHtmlTags(html);
   return textOnly.trim().length > 0;
 }
 
@@ -64,10 +64,34 @@ function escapeHtmlAttribute(s: string): string {
 }
 
 /**
+ * Build a finder answering "first occurrence of `pattern` at or after `from`".
+ * Queries must be non-decreasing; answers are then exact and amortized O(1),
+ * so scanning a whole string through one finder is O(n) overall.
+ */
+function nextOccurrenceFinder(html: string, pattern: string): (from: number) => number {
+  let cur = html.indexOf(pattern);
+  return (from: number): number => {
+    while (cur !== -1 && cur < from) cur = html.indexOf(pattern, cur + 1);
+    return cur;
+  };
+}
+
+/**
  * Clean up Outlook SafeLinks in HTML for quoting.
  * Replaces links to *.safelinks.protection.outlook.com with their original
  * destination, whether the tracking URL appears in the href, in the visible
  * anchor text, or both. Preserves human-readable anchor text when present.
+ *
+ * Matching is a linear-time scan equivalent to the previous anchor regex
+ * /<a\s+([^>]*?)href="([^"]*)"([^>]*?)>([^<]*)<\/a>/g. That regex backtracked
+ * quadratically on inputs with many '<a' candidates and distant or missing
+ * '>' (e.g. '<a href="' repeated), which untrusted email HTML can reach
+ * through the quoting path and burn minutes of CPU. Each finder below serves
+ * a provably non-decreasing query stream, keeping the whole scan O(n).
+ * Known theoretical divergence from the regex: when one '<a' tag contains
+ * several 'href="' candidates before its '>' and the first candidate's anchor
+ * text is not followed by '</a>' but a later candidate's is (pathological
+ * markup only); the scan tries the first candidate per tag.
  */
 function cleanSafeLinks(html: string): string {
   const SAFELINKS_HOST = '.safelinks.protection.outlook.com';
@@ -90,33 +114,114 @@ function cleanSafeLinks(html: string): string {
     }
   };
 
-  return html.replace(/<a\s+([^>]*?)href="([^"]*)"([^>]*?)>([^<]*)<\/a>/g, (match, beforeHref, href, afterHref, textContent) => {
+  // No complete anchor can exist without both a '>' and a '</a>'.
+  if (!html.includes('>') || !html.includes('</a>')) return html;
+
+  const nextAnchor = nextOccurrenceFinder(html, '<a');
+  const nextTagEnd = nextOccurrenceFinder(html, '>');
+  const nextHref = nextOccurrenceFinder(html, 'href="');
+  const nextQuote = nextOccurrenceFinder(html, '"');
+  const nextGt = nextOccurrenceFinder(html, '>');
+  const nextLt = nextOccurrenceFinder(html, '<');
+
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const lt = nextAnchor(i);
+    if (lt === -1) {
+      out += html.slice(i);
+      break;
+    }
+
+    // The pattern requires '<a' followed by whitespace.
+    if (lt + 2 >= html.length || !/\s/.test(html[lt + 2])) {
+      out += html.slice(i, lt + 2);
+      i = lt + 2;
+      continue;
+    }
+
+    // 'href="' must start before the first '>' (the attribute group cannot cross '>').
+    const firstGt = nextTagEnd(lt + 2);
+    if (firstGt === -1) {
+      // No '>' after lt: no match can start at or after lt.
+      out += html.slice(i);
+      break;
+    }
+    const hrefPos = nextHref(lt + 2);
+    if (hrefPos === -1) {
+      // No 'href="' after lt: no match can start at or after lt.
+      out += html.slice(i);
+      break;
+    }
+    if (hrefPos > firstGt) {
+      out += html.slice(i, lt + 2);
+      i = lt + 2;
+      continue;
+    }
+
+    const hrefEnd = nextQuote(hrefPos + 6);
+    if (hrefEnd === -1) {
+      // No closing quote after hrefPos: no later candidate can complete one either.
+      out += html.slice(i);
+      break;
+    }
+    const gt = nextGt(hrefEnd + 1);
+    if (gt === -1) {
+      // No '>' after the href value: no later candidate can complete one either.
+      out += html.slice(i);
+      break;
+    }
+    const textEnd = nextLt(gt + 1);
+    if (textEnd === -1) {
+      // No '<' after the tag: no '</a>' can follow either.
+      out += html.slice(i);
+      break;
+    }
+    if (!html.startsWith('</a>', textEnd)) {
+      out += html.slice(i, lt + 2);
+      i = lt + 2;
+      continue;
+    }
+
+    // Match spans [lt, textEnd + 4). Capture groups mirror the regex:
+    // beforeHref = ([^>]*?) after '<a\s+', href = ([^"]*),
+    // afterHref = ([^>]*?) up to '>', textContent = ([^<]*).
+    const beforeHref = html.slice(lt + 2, hrefPos);
+    const href = html.slice(hrefPos + 6, hrefEnd);
+    const afterHref = html.slice(hrefEnd + 1, gt);
+    const textContent = html.slice(gt + 1, textEnd);
+
     const unescapedText = textContent.replace(/&amp;/g, '&');
     const unwrappedHref = unwrap(href);
     const unwrappedText = unwrap(unescapedText.trim());
 
+    let rebuilt: string;
     if (unwrappedHref === undefined && unwrappedText === undefined) {
-      return match;
-    }
-
-    let newHref = href;
-    let newText = textContent;
-    if (unwrappedHref !== undefined) {
-      newHref = escapeHtmlAttribute(unwrappedHref);
-      // If the visible text is the SafeLinks URL itself, show the original destination
-      if (unescapedText.trim() === href) {
-        newText = escapeHtmlText(unwrappedHref);
+      rebuilt = html.slice(lt, textEnd + 4);
+    } else {
+      let newHref = href;
+      let newText = textContent;
+      if (unwrappedHref !== undefined) {
+        newHref = escapeHtmlAttribute(unwrappedHref);
+        // If the visible text is the SafeLinks URL itself, show the original destination
+        if (unescapedText.trim() === href) {
+          newText = escapeHtmlText(unwrappedHref);
+        }
       }
-    }
-    if (unwrappedText !== undefined) {
-      // The visible text is a tracking URL: show the original destination instead
-      newText = escapeHtmlText(unwrappedText);
+      if (unwrappedText !== undefined) {
+        // The visible text is a tracking URL: show the original destination instead
+        newText = escapeHtmlText(unwrappedText);
+      }
+
+      // Reconstruct: ensure proper spacing around href attribute
+      const normalizedBeforeHref = beforeHref.trim() ? beforeHref.trim() + ' ' : '';
+      rebuilt = `<a ${normalizedBeforeHref}href="${newHref}"${afterHref}>${newText}</a>`;
     }
 
-    // Reconstruct: ensure proper spacing around href attribute
-    const normalizedBeforeHref = beforeHref.trim() ? beforeHref.trim() + ' ' : '';
-    return `<a ${normalizedBeforeHref}href="${newHref}"${afterHref}>${newText}</a>`;
-  });
+    out += html.slice(i, lt) + rebuilt;
+    i = textEnd + 4;
+  }
+  return out;
 }
 
 /**

@@ -12,7 +12,7 @@ import { assertTimeZone, buildQuotedReply, isValidUid, MAX_IMAP_UID, newMessageT
 import { appendMoveLog, getMoveLogPath, type MoveLogRow } from '../utils/move-log.js';
 import { checkMoveTarget } from '../utils/move-policy.js';
 import { forwardSubject, replySubject } from '../utils/subject-prefix.js';
-import type { EmailAttachment, EmailComposer, EmailContent, EmailMessage, ImapAccount, SentSaveResult } from '../types/index.js';
+import type { EmailAttachment, EmailComposer, EmailMessage, ImapAccount, SentSaveResult } from '../types/index.js';
 import { z } from 'zod';
 import { basename, join } from 'path';
 import { randomBytes } from 'crypto';

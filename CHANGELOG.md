@@ -18,7 +18,7 @@ The new tool enables **draft-only workflows** where users can compose forwards w
 
 ### Changed
 - `imap_save_forward_draft` prefixes the subject with the shared `forwardSubject()` helper (recognizes Fwd:/FW:/WG: in any case), consistent with `imap_forward_email`.
-- `imap_save_forward_draft` converts HTML to plain text through mailparser's public `simpleParser` API (`src/utils/html-to-plain-text.ts`) instead of a direct `html-to-text` dependency. The standalone `html-to-text`/`htmlparser2`/`domutils` dependency chain is gone, so the `html-to-text` and `domutils` package.json overrides are no longer needed and have been removed; consumer installations no longer inherit that chain.
+- `imap_save_forward_draft` converts HTML to plain text through mailparser's public `simpleParser` API (`src/utils/html-to-plain-text.ts`) instead of a direct `html-to-text` dependency. The direct dependency and the `html-to-text`/`domutils` package.json overrides have been removed: no standalone dependency requires `html-to-text` any more (mailparser vendors its own HTML stack), so the `html-to-text` override added upstream for #155 is redundant, and consumer installations no longer inherit the html-to-text/htmlparser2/domutils chain.
 - `imap_save_forward_draft` accepts an optional `timeZone` (IANA name) for the forwarded header's Date line, formatted consistently with `imap_save_reply_draft`, and includes the original message's Cc in the forwarded header block.
 
 ### Fixed

@@ -44,7 +44,11 @@ const BASIC_ENTITIES: Record<string, string> = {
 };
 
 function fromCodePointSafe(n: number): string {
-  return Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+  // Out-of-range code points and lone surrogates decode to nothing, consistently
+  // with the existing invalid-code-point handling.
+  return Number.isInteger(n) && n >= 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff)
+    ? String.fromCodePoint(n)
+    : '';
 }
 
 function decodeBasicEntities(s: string): string {
@@ -57,9 +61,37 @@ function decodeBasicEntities(s: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/**
+ * Remove HTML tags in linear time. Behaviourally equivalent to replacing
+ * /<[^>]*>/g with `replacement`: a '<' starts a tag that ends at the next '>',
+ * and an unmatched '<' is kept as literal text. The regex equivalent
+ * backtracks quadratically on inputs with many '<' and no '>'.
+ */
+export function stripHtmlTags(html: string, replacement = ''): string {
+  let out = '';
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, lt);
+    const gt = html.indexOf('>', lt + 1);
+    if (gt === -1) {
+      // Unmatched '<': kept as literal text, like the regex leaving it unmatched.
+      out += html.slice(lt);
+      break;
+    }
+    out += replacement;
+    i = gt + 1;
+  }
+  return out;
+}
+
 function stripTagsFallback(html: string): string {
   // Linear whitespace collapse: upstream's normalizeWhitespace trims lines with
   // an anchored /[ \t]+$/g pattern that is quadratic on the long space runs a
   // tag-stripped deep document produces.
-  return decodeBasicEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeBasicEntities(stripHtmlTags(html, ' ')).replace(/\s+/g, ' ').trim();
 }

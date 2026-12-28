@@ -578,6 +578,109 @@ JVBERi0xLjQKJcOkw0zrBEY2
     });
   });
 
+  describe('SafeLinks anchor scanning robustness', () => {
+    // Reference implementation: the previous regex-based anchor matching
+    // (/<a\s+([^>]*?)href="([^"]*)"([^>]*?)>([^<]*)<\/a>/g with the same
+    // unwrap/rebuild logic). Production code now uses a linear-time scan;
+    // these tests pin byte-equivalent behaviour on realistic and tricky markup.
+    const SL = 'https://eur02.safelinks.protection.outlook.com/?url=http%3A%2F%2Fexample.com%2F&data=test';
+    const SL2 = 'https://eur02.safelinks.protection.outlook.com/?url=https%3A%2F%2Fsecure.example.com%2Fpage&data=test';
+
+    const refEscapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const refEscapeAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#x27;');
+    const referenceCleanSafeLinks = (html: string): string => {
+      const unwrap = (rawValue: string): string | undefined => {
+        try {
+          const url = new URL(rawValue);
+          if (!url.hostname.endsWith('.safelinks.protection.outlook.com')) return undefined;
+          const originalUrl = url.searchParams.get('url');
+          if (!originalUrl) return undefined;
+          if (!['http:', 'https:'].includes(new URL(originalUrl).protocol)) return undefined;
+          return originalUrl;
+        } catch {
+          return undefined;
+        }
+      };
+      return html.replace(/<a\s+([^>]*?)href="([^"]*)"([^>]*?)>([^<]*)<\/a>/g, (match, beforeHref, href, afterHref, textContent) => {
+        const unescapedText = textContent.replace(/&amp;/g, '&');
+        const unwrappedHref = unwrap(href);
+        const unwrappedText = unwrap(unescapedText.trim());
+        if (unwrappedHref === undefined && unwrappedText === undefined) return match;
+        let newHref = href;
+        let newText = textContent;
+        if (unwrappedHref !== undefined) {
+          newHref = refEscapeAttr(unwrappedHref);
+          if (unescapedText.trim() === href) newText = refEscapeText(unwrappedHref);
+        }
+        if (unwrappedText !== undefined) newText = refEscapeText(unwrappedText);
+        const normalizedBeforeHref = beforeHref.trim() ? beforeHref.trim() + ' ' : '';
+        return `<a ${normalizedBeforeHref}href="${newHref}"${afterHref}>${newText}</a>`;
+      });
+    };
+
+    const quotingEmail = (html: string) => ({
+      ...mockOriginalEmail,
+      textContent: 'Original message',
+      htmlContent: html,
+      textAsHtml: html,
+      headers: { 'content-type': 'text/html' },
+    });
+
+    it('matches the previous regex behaviour on realistic and tricky anchor markup', async () => {
+      const inputs = [
+        `<p><a href="${SL}">Example</a></p>`,
+        `<p><a href="https://example.com">${SL}</a></p>`,
+        `<p><a href="${SL}">${SL}</a></p>`,
+        '<p><a href="https://example.com">Example</a></p>',
+        '<p><a href="https://eur02.safelinks.protection.outlook.com/?url=javascript%3Aalert%281%29">Click</a></p>',
+        `<p><a class="btn" href="${SL}" target="_blank">Example</a></p>`,
+        `<p><a href="${SL}" class="btn">Example</a></p>`,
+        '<p><a href="https://example.com/a>b">text</a></p>',
+        `<p><a href="${SL}">One</a> and <a href="${SL2}">Two</a></p>`,
+        `<p><a\nhref="${SL}">Example</a></p>`,
+        `<p><a href="${SL}">text</p>`,
+        `<p><a href="${SL}">text</a</p>`,
+        `<p><a href="https://x.com">see <a href="${SL}">link</a></a></p>`,
+        `<p>x</p><a href="${SL}"></a>`,
+        `<p><a href='${SL}'>text</a></p>`,
+        `<p><A HREF="${SL}">text</A></p>`,
+        '<p><a href="https://x.com">A &amp; B</a></p>',
+        `<p><a href="${SL}&amp;extra=1">text</a></p>`,
+        '<a href="x" '.repeat(50) + '>' + '<a href="y">t</a><p>tail</p>',
+        '<a href="'.repeat(50) + 'x</a><p>tail</p>',
+        '<a href="x'.repeat(50) + '">' + '</a><p>tail</p>',
+        (`<a href="${SL}">Example</a>`).repeat(200) + '<p>tail</p>',
+        '<p><a name="top">text</a></p>',
+        `<p><a href="${SL}>text</a></p>`,
+        `<p><a href="${SL}">a > b</a></p>`,
+      ];
+      for (const input of inputs) {
+        const expected = referenceCleanSafeLinks(input);
+        const result = await composeForwardBody('Reply', undefined, quotingEmail(input), true);
+        expect(
+          result.html?.endsWith(`<blockquote type="cite">${expected}</blockquote>`),
+          `quoted HTML mismatch for input: ${input.slice(0, 80)}`
+        ).toBe(true);
+      }
+    });
+
+    it('completes pathological anchor markup without quadratic backtracking', { timeout: 20000 }, async () => {
+      // Untrusted email HTML reaches cleanSafeLinks through the quoting path.
+      // The previous regex backtracked quadratically on these shapes
+      // (>25s measured each); the linear scan completes in milliseconds.
+      // The generous timeout guards the regression without asserting exact
+      // wall-clock timings.
+      const noGtNoClose = '<a href="'.repeat(20000) + 'x';
+      const result = await composeForwardBody('Fwd', undefined, quotingEmail(noGtNoClose), true);
+      expect(result.html).toContain('<a href="');
+      expect(result.text).toContain('x');
+
+      const farGtFailingClose = '<a href="x" '.repeat(4000) + '>' + '<a href="y">t</a>';
+      const result2 = await composeForwardBody('Fwd', undefined, quotingEmail(farGtFailingClose), true);
+      expect(result2.html).toContain('<a href="y">t</a>');
+    });
+  });
+
   describe('HTML escaping', () => {
     it('should escape hostile from address in forward HTML', async () => {
       const hostileEmail = {

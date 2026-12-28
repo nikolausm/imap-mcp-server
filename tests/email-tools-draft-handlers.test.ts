@@ -329,4 +329,50 @@ describe('Real MIME round-trip: content preservation via real parser', () => {
     expect(rawString).toContain('Bcc: extra@example.com');
     expect(rawString).toContain('archive@example.com');
   });
+
+  it('forward draft round-trip via real parser: multipart/related inline images keep CID references', async () => {
+    // Synthetic raw multipart/related: HTML body references an inline image by CID
+    const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const relatedRawSource = Buffer.from(`MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="relboundary"; type="text/html"\r\nFrom: Alice <alice@example.org>\r\nTo: Me <me@example.com>\r\nSubject: Related image\r\nDate: Wed, 01 Jan 2026 12:00:00 +0000\r\nMessage-ID: <rel@example.com>\r\n\r\n--relboundary\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>RELATED_MARKER <img src="cid:logo1"></p>\r\n\r\n--relboundary\r\nContent-Type: image/png\r\nContent-ID: <logo1>\r\nContent-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\n${imageBase64}\r\n--relboundary--\r\n`);
+
+    mockFetchClient.fetchOne.mockResolvedValue({
+      source: relatedRawSource,
+      flags: ['\\Seen'],
+    });
+
+    await realSaveForwardDraftHandler({
+      accountId: 'acc1',
+      folder: 'INBOX',
+      uid: 1,
+      to: 'friend@example.com',
+      text: 'See pic',
+      includeQuotedOriginal: true,
+      includeAttachments: true,
+    });
+
+    expect(realImapService.appendMessage).toHaveBeenCalled();
+    const appendCall = (realImapService.appendMessage as any).mock.calls[0];
+    const rawMessage = appendCall[2] as Buffer;
+    const rawString = rawMessage.toString();
+
+    // The inline attachment keeps its Content-ID header
+    expect(rawString).toContain('Content-ID: <logo1>');
+
+    // Re-parse keeping CID links (like upstream's reply-draft quoting does)
+    const parsed = await simpleParser(rawMessage, { keepCidLinks: true } as any);
+
+    // The generated HTML keeps the CID reference; no data-URI duplication
+    expect(parsed.html).toContain('cid:logo1');
+    expect(parsed.html).not.toContain('data:image');
+
+    // The plain-text part carries the content but no embedded base64 image data
+    expect(parsed.text).toContain('RELATED_MARKER');
+    expect(parsed.text).not.toContain('base64');
+
+    // The inline attachment retains its content ID, disposition and content
+    expect(parsed.attachments).toHaveLength(1);
+    expect(parsed.attachments[0].cid).toBe('logo1');
+    expect(parsed.attachments[0].contentDisposition).toBe('inline');
+    expect(parsed.attachments[0].content).toEqual(Buffer.from(imageBase64, 'base64'));
+  });
 });
