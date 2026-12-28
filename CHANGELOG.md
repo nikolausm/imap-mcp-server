@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `imap_get_dmarc_report`: read-only tool (in `READ_ONLY_TOOLS`) that decodes DMARC aggregate report attachments (.zip incl. data descriptors, .xml.gz, .xml) into totals, per-report metadata and a cross-report `issues` list. No new dependencies (zlib only). Every input path is bounded: the email's server-reported size is checked before it is downloaded or MIME-parsed (8 MB), then attachments per email (10), email bytes per call (40 MB), attachment size, ZIP entry count, decoded size per report (raw XML, gzip, stored and deflated ZIP entries, checked against both the declared and the actual size), decoded total per call, UIDs per call, and records/issues returned. Record counts must be non-negative safe integers and every total is overflow-checked; a malformed report is returned as an error, never as a pass. The XML is read in one forward pass, so unclosed or unterminated tags cannot make parsing quadratic. No network access other than IMAP. Tests in `tests/dmarc.test.ts`.
+- `ImapService.getAllAttachments()`.
+
 ## [2.4.0] - 2026-12-27
 
 No tool was renamed. The new `cc` inputs are optional; `imap_get_unread_count` gains two response fields.
