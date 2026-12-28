@@ -7,7 +7,7 @@ import { parseSerializedArray } from '../utils/array-input.js';
 import { mergeBcc } from '../utils/default-bcc.js';
 import { allowedFromAddresses, resolveFrom } from '../utils/send-as.js';
 import { buildReferences, buildReplyRecipients, extraRecipients } from '../utils/reply-headers.js';
-import { buildQuotedReply, isValidUid, MAX_IMAP_UID, newMessageText, referencedCids } from '../utils/reply-quote.js';
+import { assertTimeZone, buildQuotedReply, isValidUid, MAX_IMAP_UID, newMessageText, referencedCids } from '../utils/reply-quote.js';
 import { appendMoveLog, getMoveLogPath, type MoveLogRow } from '../utils/move-log.js';
 import { checkMoveTarget } from '../utils/move-policy.js';
 import { forwardSubject, replySubject } from '../utils/subject-prefix.js';
@@ -1217,21 +1217,21 @@ export function emailTools(
       'Save a reply to an existing email (folder + uid) as a DRAFT, with the original message quoted the way Outlook\'s Reply / Reply All does: ' +
       'your HTML/text on top, then a From / Sent / To / Cc / Subject header block, then the original\'s own formatted HTML body (its <head> styles kept) ' +
       'with its inline images re-attached under the same Content-IDs, so long threads keep their layout, links, lists and logos. ' +
-      'The server reads the original itself, so a 100+ KB thread never has to be passed in. Recipients (replyAll default true, own addresses removed), ' +
-      'the "RE:" subject and In-Reply-To/References threading are set automatically. Nothing is sent; the draft is appended to the Drafts folder.',
+      'The server reads the original itself, so a 100+ KB thread never has to be passed in. Recipients (the original sender; with replyAll also the other recipients, own addresses removed), ' +
+      'the "Re:" subject (an existing Re:/AW: prefix is kept) and In-Reply-To/References threading are set automatically. Nothing is sent; the draft is appended to the Drafts folder.',
     inputSchema: {
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
       folder: z.string().default('INBOX').describe('Folder containing the original email'),
       uid: z.coerce.number().int().min(1).max(MAX_IMAP_UID).describe('UID of the email to reply to (a positive whole number)'),
-      replyAll: z.boolean().default(true).describe('Reply to all recipients (default true)'),
+      replyAll: z.boolean().default(false).describe('Reply to all recipients (default false, like imap_reply_to_email)'),
       html: z.string().optional().describe('HTML of YOUR new message only (the quote is added by the server). If `text` is omitted, the plain-text part is generated from this.'),
       text: z.string().optional().describe('Plain-text version of YOUR new message only'),
       cc: addressList('cc', 'Extra CC recipients, added to the reply-all Cc').optional(),
       bcc: bccSchema,
       attachments: z.array(attachmentSchema).optional().describe('Extra attachments for your message'),
       quoteOriginal: z.boolean().default(true).describe('Quote the original message below your text (default true)'),
-      timeZone: z.string().optional().describe('IANA time zone for the "Sent:" line of the quote (default: this machine\'s time zone)'),
+      timeZone: z.string().optional().describe('IANA time zone for the "Sent:" line of the quote, e.g. "America/New_York" (default: this machine\'s time zone). An unknown zone is rejected.'),
       draftsFolder: z.string().optional().describe('Override the Drafts folder name (defaults to auto-detected Drafts folder)'),
     }
   }, async ({ accountId: rawAccountId, accountName, from, folder, uid, replyAll, html, text, cc, bcc, attachments, quoteOriginal, timeZone, draftsFolder }) => {
@@ -1246,6 +1246,7 @@ export function emailTools(
     if (!html && !text) {
       throw new Error('Pass html and/or text for your reply.');
     }
+    assertTimeZone(timeZone);
     const normalizedAttachments = await normalizeAttachments(attachments as AttachmentInput[] | undefined);
 
     const originalEmail = await imapService.getEmailContent(accountId, folder, uid, { bodyFormat: 'text' });
@@ -1283,7 +1284,7 @@ export function emailTools(
         .map((p) => ({ filename: p.filename, content: p.content, contentType: p.contentType, contentDisposition: 'inline' as const, cid: p.cid }));
     }
 
-    const subject = /^re:/i.test(originalEmail.subject) ? originalEmail.subject : `RE: ${originalEmail.subject}`;
+    const subject = replySubject(originalEmail.subject);
     const rawMessage = await smtpService.composeRaw(account, {
       from: resolveFrom(account, from),
       to: replyTo,

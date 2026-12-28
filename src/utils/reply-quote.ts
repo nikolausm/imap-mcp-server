@@ -61,9 +61,25 @@ export function displayAddress(addr: string): string {
   return addr.replace(/^\s*"([^"]*)"\s*</, '$1 <').trim();
 }
 
+/**
+ * Rejects a time zone the runtime does not know with a plain error, instead of
+ * the RangeError Intl.DateTimeFormat would throw later. Undefined or empty
+ * means "this machine's time zone" and is accepted.
+ */
+export function assertTimeZone(timeZone: string | undefined): void {
+  if (!timeZone) return;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+  } catch {
+    const shown = JSON.stringify(timeZone.length > 60 ? `${timeZone.slice(0, 60)}…` : timeZone);
+    throw new Error(`Invalid timeZone ${shown}: use an IANA time zone name such as "America/New_York" or "UTC".`);
+  }
+}
+
 /** "Friday, November 20, 2026 12:20 PM", the format Outlook uses in its reply header. */
 export function formatSent(date: Date | undefined, timeZone?: string): string {
   if (!date || Number.isNaN(date.getTime())) return '';
+  assertTimeZone(timeZone);
   const opts: Intl.DateTimeFormatOptions = {
     weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
     ...(timeZone ? { timeZone } : {}),

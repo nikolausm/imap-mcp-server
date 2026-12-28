@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { simpleParser } from 'mailparser';
-import { buildQuotedReply, bodyInner, headStyles, referencedCids, displayAddress, formatSent, isValidUid, newMessageText } from '../src/utils/reply-quote.js';
+import { assertTimeZone, buildQuotedReply, bodyInner, headStyles, referencedCids, displayAddress, formatSent, isValidUid, newMessageText } from '../src/utils/reply-quote.js';
 import { emailTools } from '../src/tools/email-tools.js';
 import { registerTools, READ_ONLY_TOOLS } from '../src/tools/index.js';
 import { SmtpService } from '../src/services/smtp-service.js';
@@ -119,11 +119,11 @@ describe('imap_save_reply_draft', () => {
     expect(JSON.parse(res.content[0].text)).toMatchObject({ success: true, inlineImages: 2, quoted: true });
   });
 
-  it('adds "RE:" to a subject without one, and can skip the quote', async () => {
+  it('adds "Re:" to a subject without one, and can skip the quote', async () => {
     mockImapService.getEmailContent.mockResolvedValueOnce({ ...originalEmail, subject: 'Question' });
     await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 1, replyAll: false, quoteOriginal: false, text: 'Hi' });
     const c = mockSmtpService.composeRaw.mock.calls.at(-1)?.[1];
-    expect(c.subject).toBe('RE: Question');
+    expect(c.subject).toBe('Re: Question');
     expect(c.to).toEqual(['"processingsupport" <ps@example.com>']);
     expect(c.html).toBeUndefined();
     expect(mockImapService.getReplyQuoteSource).not.toHaveBeenCalled();
@@ -242,6 +242,55 @@ describe('imap_save_reply_draft composed MIME and input checks', () => {
     expect(imap.getEmailContent).not.toHaveBeenCalled();
     expect(imap.getReplyQuoteSource).not.toHaveBeenCalled();
     expect(imap.appendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['Re: Budget', 'RE: Budget', 're:Budget', 'RE : Budget', 'AW: Budget', 'aw:Budget'])('keeps the subject %j as it is (shared replySubject helper)', async (subject) => {
+    imap.getEmailContent.mockResolvedValueOnce({ ...originalEmail, subject });
+    await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: false, quoteOriginal: false, text: 'Hi' });
+    expect((await appendedMail()).subject).toBe(subject);
+  });
+
+  it('does not treat a forward prefix as a reply prefix', async () => {
+    imap.getEmailContent.mockResolvedValueOnce({ ...originalEmail, subject: 'Fwd: Budget' });
+    await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: false, quoteOriginal: false, text: 'Hi' });
+    expect((await appendedMail()).subject).toBe('Re: Fwd: Budget');
+  });
+
+  it('defaults replyAll to false in the schema, like imap_reply_to_email', () => {
+    const replyAll = schemas.imap_save_reply_draft.inputSchema.replyAll;
+    expect(replyAll.parse(undefined)).toBe(false);
+    expect(schemas.imap_reply_to_email.inputSchema.replyAll.parse(undefined)).toBe(false);
+  });
+
+  it('replies only to the sender unless replyAll is set', async () => {
+    const thread = { ...originalEmail, to: ['me@example.com', 'Peer <peer@example.com>'], cc: ['Boss <boss@example.com>'] };
+    imap.getEmailContent.mockResolvedValue(thread);
+    await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: false, quoteOriginal: false, text: 'Hi' });
+    let mail = await appendedMail();
+    expect(mail.to?.value.map((a: any) => a.address)).toEqual(['old@example.com']);
+    expect(mail.cc).toBeUndefined();
+    await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: true, quoteOriginal: false, text: 'Hi' });
+    mail = await appendedMail();
+    expect(mail.to?.value.map((a: any) => a.address)).toEqual(['old@example.com', 'peer@example.com']);
+    expect(mail.cc?.value.map((a: any) => a.address)).toEqual(['boss@example.com']);
+  });
+
+  it.each(['Mars/Olympus', 'EST5EDT4', 'America/New York', 'x'.repeat(200)])('rejects the unknown timeZone %j with a clear error before reading or writing any mailbox', async (timeZone) => {
+    const call = handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: false, quoteOriginal: true, text: 'Hi', timeZone });
+    await expect(call).rejects.toThrow(/Invalid timeZone .*IANA time zone name/);
+    await expect(call).rejects.not.toBeInstanceOf(RangeError);
+    expect(imap.getEmailContent).not.toHaveBeenCalled();
+    expect(imap.getReplyQuoteSource).not.toHaveBeenCalled();
+    expect(imap.appendMessage).not.toHaveBeenCalled();
+  });
+
+  it('accepts a valid timeZone, and none at all', async () => {
+    expect(() => assertTimeZone('Europe/Athens')).not.toThrow();
+    expect(() => assertTimeZone('UTC')).not.toThrow();
+    expect(() => assertTimeZone(undefined)).not.toThrow();
+    expect(() => formatSent(new Date('2026-11-20T17:20:56Z'), 'Mars/Olympus')).toThrow(/Invalid timeZone "Mars\/Olympus"/);
+    await handlers.imap_save_reply_draft({ accountId: 'acc1', folder: 'INBOX', uid: 5, replyAll: false, quoteOriginal: true, text: 'Hi', timeZone: 'Europe/Athens' });
+    expect((await appendedMail()).html).toContain('<b>Sent:</b> Friday, November 20, 2026 7:20 PM');
   });
 
   it('declares uid as a positive whole number in the schema', () => {
