@@ -8,9 +8,11 @@ import { simpleParser } from 'mailparser';
  * concerns. mailparser's own HTML-to-text conversion then produces parsed.text.
  *
  * mailparser bounds its conversion (nesting deeper than 1000 levels is
- * refused, leaving parsed.text empty); when the synthesized text is empty we
- * fall back to a minimal tag-stripping conversion so callers still get
- * readable text instead of nothing.
+ * refused) and reports the refusal on the result as `textConversionError`.
+ * Only a refused conversion falls back to minimal tag stripping, so callers
+ * still get readable text instead of nothing; a legitimately empty conversion
+ * (HTML with no visible text, e.g. script/style only) is returned as empty —
+ * tag stripping must not turn normally invisible content into delivered text.
  */
 export async function htmlToPlainText(html: string): Promise<string> {
   if (!html || !html.trim()) return '';
@@ -26,13 +28,20 @@ export async function htmlToPlainText(html: string): Promise<string> {
   );
 
   const parsed = await simpleParser(source);
+  // mailparser distinguishes a refused conversion (textConversionError set:
+  // nesting-depth/length limits or a parser failure) from a legitimately
+  // empty one. Fall back to tag stripping only when the conversion was
+  // refused; an empty result without an error means the HTML has no visible
+  // text, which tag stripping would wrongly deliver as plain text.
+  if ((parsed as { textConversionError?: Error }).textConversionError) {
+    // Conversion refused (e.g. mailparser's nesting-depth limit): fall back to
+    // stripping tags. Link URLs and list structure are lost in this path;
+    // entity references are decoded.
+    return stripTagsFallback(html);
+  }
   const text = parsed.text;
   if (typeof text === 'string' && text.trim() !== '') return text;
-
-  // Synthesized text is empty (e.g. mailparser's nesting-depth limit refused
-  // the conversion): fall back to stripping tags. Link URLs and list
-  // structure are lost in this path; entity references are decoded.
-  return stripTagsFallback(html);
+  return '';
 }
 
 const BASIC_ENTITIES: Record<string, string> = {

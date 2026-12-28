@@ -1506,7 +1506,7 @@ export function emailTools(
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
       folder: z.string().default('INBOX').describe('Folder containing the original email'),
-      uid: z.coerce.number().describe('UID of the email to forward'),
+      uid: z.coerce.number().int().min(1).max(MAX_IMAP_UID).describe('UID of the email to forward (a positive whole number)'),
       to: addressList('to', 'Forward to email address(es). Either an array of addresses or a single comma-separated string.').nonoptional(),
       text: z.string().optional().describe('Additional text to include'),
       html: z.string().optional().describe('HTML additional content'),
@@ -1523,6 +1523,9 @@ export function emailTools(
     const account = await accountManager.getAccount(accountId);
     if (!account) {
       throw new Error(`Account ${accountId} not found`);
+    }
+    if (!isValidUid(uid)) {
+      throw new Error(`Invalid uid ${JSON.stringify(uid)}: must be a whole number from 1 to ${MAX_IMAP_UID}.`);
     }
 
     assertTimeZone(timeZone);

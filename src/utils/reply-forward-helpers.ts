@@ -38,7 +38,10 @@ function isHtmlOnlyMessage(email: EmailContent): boolean {
 /**
  * Check if an HTML string contains meaningful visible content.
  * Rejects empty strings, whitespace-only, and empty HTML tags like <p></p>.
- * This prevents mailparser's synthesized empty textAsHtml from masking genuine htmlContent.
+ * Used for mailparser's synthesized textAsHtml, so an empty rendering of a
+ * text-only original does not produce a quote. Genuine htmlContent is
+ * preferred whenever it is nonempty — it is the sender's actual markup and
+ * may be image-only, where stripping tags leaves no visible text.
  */
 function hasMeaningfulHtml(html: string | undefined): html is string {
   if (!html) return false;
@@ -253,11 +256,13 @@ export async function composeForwardBody(
   // Build forwarded message header for text
   const forwardHeaderText = `\n\n---------- Forwarded message ----------\nFrom: ${originalEmail.from}\nDate: ${sentLine}\nSubject: ${originalEmail.subject}\nTo: ${originalEmail.to.join(',')}\n${ccLine ? `Cc: ${ccLine}\n` : ''}\n`;
 
-  // Select the HTML to quote: prefer the original's actual htmlContent when it
-  // carries meaningful markup; use textAsHtml only for text-only originals
-  // (where mailparser rendered the plain text as HTML). SafeLinks cleanup is
-  // applied to whichever source is selected.
-  const cleanHtmlContent = hasMeaningfulHtml(originalEmail.htmlContent)
+  // Select the HTML to quote: prefer the original's genuine htmlContent
+  // whenever it is nonempty — it is the sender's actual markup and may be
+  // image-only, where stripping tags leaves no visible text. Use the
+  // synthesized textAsHtml only for text-only originals (where mailparser
+  // rendered the plain text as HTML), and only when it carries meaningful
+  // content. SafeLinks cleanup is applied to whichever source is selected.
+  const cleanHtmlContent = originalEmail.htmlContent && originalEmail.htmlContent.trim().length > 0
     ? cleanSafeLinks(originalEmail.htmlContent)
     : undefined;
   const cleanTextAsHtml = !cleanHtmlContent && hasMeaningfulHtml(originalEmail.textAsHtml)

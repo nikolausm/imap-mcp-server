@@ -375,4 +375,52 @@ describe('Real MIME round-trip: content preservation via real parser', () => {
     expect(parsed.attachments[0].contentDisposition).toBe('inline');
     expect(parsed.attachments[0].content).toEqual(Buffer.from(imageBase64, 'base64'));
   });
+
+  it('forward draft round-trip via real parser: image-only original keeps its HTML quote and CID reference', async () => {
+    // Image-only HTML: stripping tags leaves no visible text, but the genuine
+    // htmlContent must still be preferred over the synthesized textAsHtml.
+    const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const imageOnlyRawSource = Buffer.from(`MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="relboundary"; type="text/html"\r\nFrom: Alice <alice@example.org>\r\nTo: Me <me@example.com>\r\nSubject: Image only\r\nDate: Wed, 01 Jan 2026 12:00:00 +0000\r\nMessage-ID: <imgonly@example.com>\r\n\r\n--relboundary\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p><img src="cid:logo1"></p>\r\n\r\n--relboundary\r\nContent-Type: image/png\r\nContent-ID: <logo1>\r\nContent-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\n${imageBase64}\r\n--relboundary--\r\n`);
+
+    mockFetchClient.fetchOne.mockResolvedValue({
+      source: imageOnlyRawSource,
+      flags: ['\\Seen'],
+    });
+
+    await realSaveForwardDraftHandler({
+      accountId: 'acc1',
+      folder: 'INBOX',
+      uid: 1,
+      to: 'friend@example.com',
+      text: 'See pic',
+      includeQuotedOriginal: true,
+      includeAttachments: true,
+    });
+
+    expect(realImapService.appendMessage).toHaveBeenCalled();
+    const appendCall = (realImapService.appendMessage as any).mock.calls[0];
+    const rawMessage = appendCall[2] as Buffer;
+    const rawString = rawMessage.toString();
+
+    // The inline attachment is forwarded with its Content-ID
+    expect(rawString).toContain('Content-ID: <logo1>');
+
+    // Re-parse keeping CID links: the HTML quote with the image survives
+    const parsed = await simpleParser(rawMessage, { keepCidLinks: true } as any);
+    expect(parsed.html).toContain('<img');
+    expect(parsed.html).toContain('cid:logo1');
+    expect(parsed.html).not.toContain('data:image');
+
+    // The inline attachment retains its content ID and content
+    expect(parsed.attachments).toHaveLength(1);
+    expect(parsed.attachments[0].cid).toBe('logo1');
+    expect(parsed.attachments[0].content).toEqual(Buffer.from(imageBase64, 'base64'));
+  });
+
+  it.each([0, -1, 1.5, NaN, 0x100000000])('rejects uid %j before reading or writing any mailbox', async (uid) => {
+    await expect(saveForwardDraftHandler({ accountId: 'acc1', folder: 'INBOX', uid, to: 'friend@example.com', text: 'Hi' }))
+      .rejects.toThrow(/Invalid uid/);
+    expect(mockImapService.getEmailContentForDraft).not.toHaveBeenCalled();
+    expect(mockImapService.appendMessage).not.toHaveBeenCalled();
+  });
 });

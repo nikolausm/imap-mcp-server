@@ -738,16 +738,14 @@ sending, drafts, replies, and forwards.
   ```
   Parameters:
   - accountId: Account ID
-  - from: Sender identity (optional). Must match the account email/login or an address configured in `allowedFrom`.
   - folder: Folder containing the original email
   - uid: UID of the email to forward
   - to: Forward to email address(es)
   - cc: CC recipients (optional; array or comma-separated string). Addresses
       already in `to`, the account's own addresses and duplicates are dropped
   - text: Additional text to include (optional)
-  - body: Alias for 'text' (optional, backward-compat)
   - bcc: BCC recipients (optional; merged with account defaultBcc)
-  - includeAttachments: Include original message attachments (default: true; set to false to opt out)
+  - includeAttachments: Include original attachments (default: true)
   ```
 
 - **imap_save_forward_draft**: Save a forward of an existing email as a draft in the Drafts folder (IMAP only, no SMTP required). Forwards the message to specified recipients with conventional forwarded-message header block. New content appears first, followed by forwarded message header and original content when `includeQuotedOriginal` is true.

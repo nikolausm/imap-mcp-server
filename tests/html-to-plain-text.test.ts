@@ -57,6 +57,14 @@ describe('htmlToPlainText', () => {
     expect(out).toBe('visible');
   });
 
+  it('returns empty text for HTML with no visible content instead of leaking invisible script/style text', async () => {
+    // mailparser converts these legitimately to empty text (no
+    // textConversionError); the tag-stripping fallback must not run and
+    // deliver normally invisible content as plain text.
+    expect(await htmlToPlainText('<script>alert(1)</script>')).toBe('');
+    expect(await htmlToPlainText('<style>.x{}</style><!-- comment -->')).toBe('');
+  });
+
   it('falls back to tag stripping when mailparser refuses deep nesting, preserving content and decoding entities', async () => {
     const deep = '<div>'.repeat(5000) + 'Fish &amp; Chips' + '</div>'.repeat(5000);
     const out = await htmlToPlainText(deep);
