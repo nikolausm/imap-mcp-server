@@ -613,3 +613,55 @@ describe('imap_get_dmarc_report download budget', () => {
     expect(out.errors).toEqual([{ uid: 1, error: expect.stringMatching(/not downloaded/) }]);
   });
 });
+
+describe('parseDmarcXml on malformed XML (linear scan)', () => {
+  // Each of these made the former lazy-regex scan retry from every opening tag.
+  // ~400 KB took tens of seconds; a single forward pass takes milliseconds.
+  const BOUND_MS = 1000;
+  const timed = (xml: string) => {
+    const t0 = performance.now();
+    const report = parseDmarcXml(xml);
+    return { report, ms: performance.now() - t0 };
+  };
+
+  it('unclosed <record> tags', () => {
+    const { report, ms } = timed('<feedback>' + '<record>'.repeat(50_000));
+    expect(report.records).toEqual([]);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  it('unterminated "<record " openers (no ">" at all)', () => {
+    const { report, ms } = timed('<feedback>' + '<record '.repeat(50_000));
+    expect(report.records).toEqual([]);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  it('unclosed <record> tags after a valid report', () => {
+    const { report, ms } = timed(SAMPLE_XML.replace('</feedback>', '<record>'.repeat(50_000) + '</feedback>'));
+    expect(report.records).toHaveLength(3);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  it('unclosed inner tags inside one closed record', () => {
+    const xml = '<feedback><record>' + '<row>'.repeat(25_000) + '<dkim>'.repeat(25_000) + '</record></feedback>';
+    const t0 = performance.now();
+    // No <row> is closed, so the record has no count and the report is rejected.
+    expect(() => parseDmarcXml(xml)).toThrow(/record 1 has count/);
+    expect(performance.now() - t0).toBeLessThan(BOUND_MS);
+  });
+
+  it('still reads prefixed tags, attributes and look-alike names', () => {
+    const xml = `<ns:feedback xmlns:ns="urn:x">
+      <ns:report_metadata><ns:org_name>Org &amp; Co</ns:org_name></ns:report_metadata>
+      <records>not a record</records>
+      <ns:record id="1"><ns:row><ns:source_ip>192.0.2.1</ns:source_ip><ns:count>2</ns:count>
+        <ns:policy_evaluated><ns:disposition>none</ns:disposition><ns:dkim>pass</ns:dkim><ns:spf>pass</ns:spf></ns:policy_evaluated></ns:row></ns:record>
+      <record
+        note="x"><row><source_ip>192.0.2.2</source_ip><count>1</count>
+        <policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated></row></record>
+    </ns:feedback>`;
+    const report = parseDmarcXml(xml);
+    expect(report.orgName).toBe('Org & Co');
+    expect(report.records.map(r => [r.sourceIp, r.count])).toEqual([['192.0.2.1', 2], ['192.0.2.2', 1]]);
+  });
+});

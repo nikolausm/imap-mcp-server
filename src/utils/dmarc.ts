@@ -115,12 +115,30 @@ const decodeEntities = (s: string): string =>
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, '&');
 
-/** All inner texts of <name>…</name> (namespace prefixes tolerated). */
+/**
+ * All inner texts of <name>…</name> (namespace prefixes tolerated).
+ *
+ * One forward pass: the opening tag is located with a regex that cannot
+ * backtrack over the document, its end and the closing tag with forward-only
+ * searches, and the scan stops at the first opening tag that is never closed
+ * (nothing after it can match either). Unclosed or unterminated tags therefore
+ * cost O(length), not O(length²).
+ */
 function tags(xml: string, name: string): string[] {
-  const re = new RegExp(`<(?:[\\w-]+:)?${name}(?:\\s[^>]*)?>([\\s\\S]*?)</(?:[\\w-]+:)?${name}>`, 'g');
+  const open = new RegExp(`<(?:[\\w-]+:)?${name}(?=[\\s>])`, 'g');
+  const close = new RegExp(`</(?:[\\w-]+:)?${name}>`, 'g');
   const out: string[] = [];
   let m: RegExpExecArray | null;
-  while ((m = re.exec(xml)) !== null) out.push(m[1]);
+  while ((m = open.exec(xml)) !== null) {
+    // End of the opening tag: attributes cannot contain '>'.
+    const gt = xml.indexOf('>', open.lastIndex);
+    if (gt === -1) break;
+    close.lastIndex = gt + 1;
+    const c = close.exec(xml);
+    if (c === null) break;
+    out.push(xml.slice(gt + 1, c.index));
+    open.lastIndex = close.lastIndex;
+  }
   return out;
 }
 
