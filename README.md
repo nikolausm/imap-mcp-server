@@ -345,7 +345,7 @@ The read-only subset is: `imap_list_accounts`, `imap_connect`, `imap_disconnect`
 `imap_get_latest_emails`, `imap_download_attachment`, `imap_find_thread_messages`,
 `imap_find_email_by_message_id`, `imap_list_folders`, `imap_folder_status`,
 `imap_get_unread_count`, `imap_check_spam`, `imap_domain_stats`,
-`imap_list_spam_domains`.
+`imap_list_spam_domains`, `imap_get_dmarc_report`.
 
 ### Logging moves
 
@@ -581,6 +581,37 @@ sending, drafts, replies, and forwards.
   [Restricting move destinations](#restricting-move-destinations)): a refused
   target returns `success: false` and `movedCount: 0` without contacting the server.
 
+- **imap_get_dmarc_report**: Decode DMARC aggregate report emails (.zip, .xml.gz or .xml attachment) into a pass/fail summary. Read-only.
+  ```
+  Parameters:
+  - accountId: Account ID
+  - folder: Folder name (default: INBOX)
+  - uid: Email UID or array of up to 50 UIDs
+  - detail: "issues" (default, only records with a DKIM/SPF/DMARC failure) or "full"
+  ```
+  Returns `allPass`, overall `totals`, an `issues` list that groups failing
+  source IPs across all reports, and per-report metadata (reporting org, date
+  range, published policy). The tool makes no network requests other than
+  IMAP.
+
+  Limits, enforced before downloading (email size) and before decoding or
+  parsing (everything else):
+
+  | Limit | Value |
+  | --- | --- |
+  | Size of one email, checked against the server-reported size before it is downloaded or MIME-parsed | 8 MB |
+  | Attachments in one email | 10 |
+  | Email bytes downloaded per call, all UIDs together | 40 MB |
+  | Attachment size (compressed or not) | 5 MB |
+  | Decoded size of one report (raw XML, gzip output, stored or deflated ZIP entry) | 20 MB |
+  | Files read from one ZIP | 16 |
+  | Decoded bytes per call, all attachments together | 40 MB |
+  | Emails per call | 50 |
+  | Records and issues returned | 500 each (`recordsTruncated` / `issuesTruncated` when cut) |
+
+  An attachment over a limit is reported in `errors` for that email, and the
+  other emails are still processed.
+
 - **imap_find_thread_messages**: Find inbox messages that belong to the same conversation threads as messages already sorted into another folder. Uses RFC 3501 HEADER search on In-Reply-To and References — works on any IMAP server.
   ```
   Parameters:
@@ -681,6 +712,7 @@ sending, drafts, replies, and forwards.
   stored for drafts and Sent-folder copies so mail clients show it.
 
 - **imap_save_draft**: Save an email as a draft (no send). Takes the same fields as `imap_send_email`, plus `inReplyTo`, `references`, and an optional `folder` override for the Drafts folder.
+- **imap_save_reply_draft**: Save a reply to an existing email (`folder` + `uid`) as a draft (no send), quoted the way Outlook's Reply / Reply All does: your `html`/`text` on top (if you pass only `html`, the plain-text part is generated from it), a From / Sent / To / Cc / Subject block, then the original's own formatted HTML (its `<head>` styles kept) with its inline images re-attached under the same Content-IDs. The server reads the original, so long threads never pass through the caller. It replies to the original sender; `replyAll` (default `false`, like `imap_reply_to_email`) adds the other recipients and removes the account's own addresses. The `Re:` subject (an existing `Re:`/`AW:` prefix is kept) and `In-Reply-To`/`References` are set automatically. Optional `cc`, `bcc`, `attachments`, `quoteOriginal` (default `true`), `timeZone` for the Sent line (an IANA name; an unknown zone is rejected with a clear error), and `draftsFolder`. It writes to the mailbox, so it is not part of the read-only tool set; enable it explicitly with `IMAP_MCP_ENABLED_TOOLS`.
 
 - **imap_reply_to_email**: Reply to an existing email. The subject gets a `Re:` prefix unless it already starts with `Re:` or the German `AW:`, matched case-insensitively with optional whitespace before the colon (`RE: Budget` and `re:Budget` are kept as they are).
   Recipients (`to`/`cc`) are parsed with Nodemailer's address parser, the same one

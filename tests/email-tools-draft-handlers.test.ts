@@ -53,7 +53,7 @@ const imapOnlyAccount: any = {
 const mockImapService = {
   getEmailContentForDraft: vi.fn(async () => mockOriginalEmail),
   getEmailContent: vi.fn(async () => mockOriginalEmail),
-  getAllAttachments: vi.fn(async () => [mockAttachment]),
+  getOriginalAttachments: vi.fn(async () => [mockAttachment]),
   appendMessage: vi.fn(async () => true),
   findDraftsFolder: vi.fn(async () => 'Drafts'),
   appendToSentFolder: vi.fn(async () => ({ saved: true, folder: 'Sent' })),
@@ -106,7 +106,7 @@ describe('imap_save_forward_draft handler', () => {
     expect(mockSmtpService.sendEmail).not.toHaveBeenCalled();
 
     // Original attachments fetched and merged
-    expect(mockImapService.getAllAttachments).toHaveBeenCalledWith('acc1', 'INBOX', 1);
+    expect(mockImapService.getOriginalAttachments).toHaveBeenCalledWith('acc1', 'INBOX', 1);
 
     // Bcc applied: explicit bcc first, then account defaultBcc (per mergeBcc)
     const composeRawCall = mockSmtpService.composeRaw.mock.calls[0];
@@ -178,7 +178,7 @@ describe('imap_save_forward_draft handler', () => {
     ).rejects.toThrow('Failed to append forward draft');
 
     // Original attachments NOT fetched
-    expect(mockImapService.getAllAttachments).not.toHaveBeenCalled();
+    expect(mockImapService.getOriginalAttachments).not.toHaveBeenCalled();
     expect(mockSmtpService.sendEmail).not.toHaveBeenCalled();
   });
 });
@@ -229,9 +229,9 @@ describe('Real MIME round-trip: content preservation via real parser', () => {
     vi.clearAllMocks();
     // Stub ensureConnected to return our mock client with stubbed fetchOne
     vi.spyOn(realImapService as any, 'ensureConnected').mockResolvedValue(mockFetchClient);
-    // Spy on appendMessage and getAllAttachments to track calls
+    // Spy on appendMessage and getOriginalAttachments to track calls
     vi.spyOn(realImapService, 'appendMessage');
-    vi.spyOn(realImapService, 'getAllAttachments');
+    vi.spyOn(realImapService, 'getOriginalAttachments');
     emailTools(
       realMockServer as any,
       realImapService as any,
@@ -285,7 +285,7 @@ describe('Real MIME round-trip: content preservation via real parser', () => {
     // Synthetic raw multipart/mixed with HTML body + attachment
     const multipartRawSource = Buffer.from(`MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="boundary123"\r\nFrom: Alice <alice@example.org>\r\nTo: Me <me@example.com>\r\nSubject: Test with attachment\r\nDate: Wed, 01 Jan 2026 12:00:00 +0000\r\nMessage-ID: <test@example.com>\r\n\r\n--boundary123\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>ORIGINAL_HTML_MARKER</p>\r\n\r\n--boundary123\r\nContent-Type: application/pdf; name="file.pdf"\r\nContent-Disposition: attachment; filename="file.pdf"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjMK\r\n--boundary123--\r\n`);
 
-    // Stub fetchOne for multipart source - getAllAttachments will parse attachment from this
+    // Stub fetchOne for multipart source - getOriginalAttachments will parse attachment from this
     mockFetchClient.fetchOne.mockResolvedValue({
       source: multipartRawSource,
       flags: ['\\Seen'],
@@ -304,7 +304,7 @@ describe('Real MIME round-trip: content preservation via real parser', () => {
     });
 
     expect(realImapService.appendMessage).toHaveBeenCalled();
-    expect(realImapService.getAllAttachments).toHaveBeenCalledWith('acc1', 'INBOX', 1);
+    expect(realImapService.getOriginalAttachments).toHaveBeenCalledWith('acc1', 'INBOX', 1);
 
     const appendCall = (realImapService.appendMessage as any).mock.calls[0];
     const rawMessage = appendCall[2] as Buffer;

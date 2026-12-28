@@ -8,6 +8,7 @@ import { mergeBcc } from '../utils/default-bcc.js';
 import { composeForwardBody } from '../utils/reply-forward-helpers.js';
 import { allowedFromAddresses, resolveFrom } from '../utils/send-as.js';
 import { buildReferences, buildReplyRecipients, extraRecipients } from '../utils/reply-headers.js';
+import { assertTimeZone, buildQuotedReply, isValidUid, MAX_IMAP_UID, newMessageText, referencedCids } from '../utils/reply-quote.js';
 import { appendMoveLog, getMoveLogPath, type MoveLogRow } from '../utils/move-log.js';
 import { checkMoveTarget } from '../utils/move-policy.js';
 import { forwardSubject, replySubject } from '../utils/subject-prefix.js';
@@ -98,7 +99,7 @@ function decodeStrictBase64(value: string, index: number): Buffer {
 }
 
 /**
- * Convert mailparser attachment format (from getAllAttachments) to EmailAttachment
+ * Convert mailparser attachment format (from getOriginalAttachments) to EmailAttachment
  * format expected by MailComposer/nodemailer.
  * Preserves contentDisposition (inline/attachment) and cid for CID references.
  */
@@ -1253,6 +1254,121 @@ export function emailTools(
     };
   });
 
+  // Reply draft with the original quoted Outlook-style (draft only: nothing is sent)
+  server.registerTool('imap_save_reply_draft', {
+    description:
+      'Save a reply to an existing email (folder + uid) as a DRAFT, with the original message quoted the way Outlook\'s Reply / Reply All does: ' +
+      'your HTML/text on top, then a From / Sent / To / Cc / Subject header block, then the original\'s own formatted HTML body (its <head> styles kept) ' +
+      'with its inline images re-attached under the same Content-IDs, so long threads keep their layout, links, lists and logos. ' +
+      'The server reads the original itself, so a 100+ KB thread never has to be passed in. Recipients (the original sender; with replyAll also the other recipients, own addresses removed), ' +
+      'the "Re:" subject (an existing Re:/AW: prefix is kept) and In-Reply-To/References threading are set automatically. Nothing is sent; the draft is appended to the Drafts folder.',
+    inputSchema: {
+      ...accountSelector,
+      from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
+      folder: z.string().default('INBOX').describe('Folder containing the original email'),
+      uid: z.coerce.number().int().min(1).max(MAX_IMAP_UID).describe('UID of the email to reply to (a positive whole number)'),
+      replyAll: z.boolean().default(false).describe('Reply to all recipients (default false, like imap_reply_to_email)'),
+      html: z.string().optional().describe('HTML of YOUR new message only (the quote is added by the server). If `text` is omitted, the plain-text part is generated from this.'),
+      text: z.string().optional().describe('Plain-text version of YOUR new message only'),
+      cc: addressList('cc', 'Extra CC recipients, added to the reply-all Cc').optional(),
+      bcc: bccSchema,
+      attachments: z.array(attachmentSchema).optional().describe('Extra attachments for your message'),
+      quoteOriginal: z.boolean().default(true).describe('Quote the original message below your text (default true)'),
+      timeZone: z.string().optional().describe('IANA time zone for the "Sent:" line of the quote, e.g. "America/New_York" (default: this machine\'s time zone). An unknown zone is rejected.'),
+      draftsFolder: z.string().optional().describe('Override the Drafts folder name (defaults to auto-detected Drafts folder)'),
+    }
+  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, replyAll, html, text, cc, bcc, attachments, quoteOriginal, timeZone, draftsFolder }) => {
+    const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
+    const account = await accountManager.getAccount(accountId);
+    if (!account) {
+      throw new Error(`Account ${accountId} not found`);
+    }
+    if (!isValidUid(uid)) {
+      throw new Error(`Invalid uid ${JSON.stringify(uid)}: must be a whole number from 1 to ${MAX_IMAP_UID}.`);
+    }
+    if (!html && !text) {
+      throw new Error('Pass html and/or text for your reply.');
+    }
+    assertTimeZone(timeZone);
+    const normalizedAttachments = await normalizeAttachments(attachments as AttachmentInput[] | undefined);
+
+    const originalEmail = await imapService.getEmailContent(accountId, folder, uid, { bodyFormat: 'text' });
+    const { to: replyTo, cc: replyCc } = buildReplyRecipients(originalEmail, [...allowedFromAddresses(account)], replyAll);
+    const extraCc = cc ? (Array.isArray(cc) ? cc : String(cc).split(',').map((s) => s.trim()).filter(Boolean)) : [];
+    const allCc = [...replyCc, ...extraCc];
+
+    let finalHtml = html;
+    // Always send a text part with the reply in it, even for an HTML-only reply.
+    let finalText: string | undefined = newMessageText(html, text) || undefined;
+    let inlineAttachments: EmailAttachment[] = [];
+    let quotedBytes = 0;
+    if (quoteOriginal) {
+      const src = await imapService.getReplyQuoteSource(accountId, folder, uid);
+      const quoted = buildQuotedReply({
+        newHtml: html,
+        newText: text,
+        timeZone,
+        original: {
+          from: originalEmail.from,
+          to: originalEmail.to,
+          cc: originalEmail.cc,
+          date: src.date ?? originalEmail.date,
+          subject: originalEmail.subject,
+          html: src.html,
+          text: src.text ?? originalEmail.textContent,
+        },
+      });
+      finalHtml = quoted.html;
+      finalText = quoted.text;
+      quotedBytes = quoted.html.length;
+      const wanted = referencedCids(src.html || '');
+      inlineAttachments = src.inline
+        .filter((p) => wanted.has(p.cid.toLowerCase()))
+        .map((p) => ({ filename: p.filename, content: p.content, contentType: p.contentType, contentDisposition: 'inline' as const, cid: p.cid }));
+    }
+
+    const subject = replySubject(originalEmail.subject);
+    const rawMessage = await smtpService.composeRaw(account, {
+      from: resolveFrom(account, from),
+      to: replyTo,
+      cc: allCc.length > 0 ? allCc : undefined,
+      bcc: resolveBcc(account, bcc),
+      subject,
+      text: finalText,
+      html: finalHtml,
+      inReplyTo: originalEmail.messageId,
+      references: buildReferences(originalEmail),
+      attachments: [...inlineAttachments, ...(normalizedAttachments.attachments || [])],
+    });
+
+    const target = draftsFolder ?? await imapService.findDraftsFolder(accountId);
+    if (!target) {
+      throw new Error('No Drafts folder found. Tried: Drafts, Draft, INBOX.Drafts, INBOX.Draft, [Gmail]/Drafts. Pass `draftsFolder` to override.');
+    }
+    const appended = await imapService.appendMessage(accountId, target, rawMessage, ['\\Draft', '\\Seen']);
+    if (!appended) {
+      throw new Error(`Failed to append draft to folder "${target}"`);
+    }
+
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          success: true,
+          folder: target,
+          to: replyTo,
+          cc: allCc,
+          subject,
+          quoted: quoteOriginal,
+          quotedHtmlChars: quotedBytes,
+          inlineImages: inlineAttachments.length,
+          attachmentCount: normalizedAttachments.diagnostics.length,
+          message: `Reply draft saved to "${target}" (not sent)`,
+        }, null, 2)
+      }]
+    };
+  });
+
   // Reply to email tool
   server.registerTool('imap_reply_to_email', {
     description: 'Reply to an existing email identified by folder + uid. Automatically sets the recipient to the original sender, prefixes the subject with "Re:" unless it already starts with Re: or AW: (any case, optional space before the colon), and preserves threading (In-Reply-To/References). Set replyAll to also include the original To (and Cc as Cc), excluding the account\'s own address; a Reply-To header on the original is honoured. cc adds further recipients without breaking the thread. Use this instead of imap_send_email whenever the user is responding to a message already in a mailbox. Account defaultBcc addresses are always BCC\'d when configured.',
@@ -1423,7 +1539,7 @@ export function emailTools(
     let allDiagnostics: AttachmentDiagnostic[] = [...(normalizedAttachments.diagnostics || [])];
 
     if (includeAttachments && originalEmail.attachments?.length) {
-      const originalAttachments = await imapService.getAllAttachments(accountId, folder, uid);
+      const originalAttachments = await imapService.getOriginalAttachments(accountId, folder, uid);
       const forwardedOriginalAttachments = toEmailAttachments(originalAttachments);
       // Original attachments are prepended to the MIME parts, so diagnostic
       // indices must reflect that actual order: originals first (0..m-1),
