@@ -345,7 +345,7 @@ The read-only subset is: `imap_list_accounts`, `imap_connect`, `imap_disconnect`
 `imap_get_latest_emails`, `imap_download_attachment`, `imap_find_thread_messages`,
 `imap_find_email_by_message_id`, `imap_list_folders`, `imap_folder_status`,
 `imap_get_unread_count`, `imap_check_spam`, `imap_domain_stats`,
-`imap_list_spam_domains`.
+`imap_list_spam_domains`, `imap_get_dmarc_report`.
 
 ### Logging moves
 
@@ -580,6 +580,37 @@ sending, drafts, replies, and forwards.
   Honors `IMAP_MCP_MOVE_ALLOWED_FOLDERS` (see
   [Restricting move destinations](#restricting-move-destinations)): a refused
   target returns `success: false` and `movedCount: 0` without contacting the server.
+
+- **imap_get_dmarc_report**: Decode DMARC aggregate report emails (.zip, .xml.gz or .xml attachment) into a pass/fail summary. Read-only.
+  ```
+  Parameters:
+  - accountId: Account ID
+  - folder: Folder name (default: INBOX)
+  - uid: Email UID or array of up to 50 UIDs
+  - detail: "issues" (default, only records with a DKIM/SPF/DMARC failure) or "full"
+  ```
+  Returns `allPass`, overall `totals`, an `issues` list that groups failing
+  source IPs across all reports, and per-report metadata (reporting org, date
+  range, published policy). The tool makes no network requests other than
+  IMAP.
+
+  Limits, enforced before downloading (email size) and before decoding or
+  parsing (everything else):
+
+  | Limit | Value |
+  | --- | --- |
+  | Size of one email, checked against the server-reported size before it is downloaded or MIME-parsed | 8 MB |
+  | Attachments in one email | 10 |
+  | Email bytes downloaded per call, all UIDs together | 40 MB |
+  | Attachment size (compressed or not) | 5 MB |
+  | Decoded size of one report (raw XML, gzip output, stored or deflated ZIP entry) | 20 MB |
+  | Files read from one ZIP | 16 |
+  | Decoded bytes per call, all attachments together | 40 MB |
+  | Emails per call | 50 |
+  | Records and issues returned | 500 each (`recordsTruncated` / `issuesTruncated` when cut) |
+
+  An attachment over a limit is reported in `errors` for that email, and the
+  other emails are still processed.
 
 - **imap_find_thread_messages**: Find inbox messages that belong to the same conversation threads as messages already sorted into another folder. Uses RFC 3501 HEADER search on In-Reply-To and References — works on any IMAP server.
   ```
