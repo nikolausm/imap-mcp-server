@@ -750,22 +750,6 @@ sending, drafts, replies, and forwards.
   - includeAttachments: Include original message attachments (default: true; set to false to opt out)
   ```
 
-  ```
-  Parameters:
-  - accountId: Account ID
-  - from: Sender identity (optional). Must match the account email/login or an address configured in `allowedFrom`.
-  - folder: Folder containing the original email (default: INBOX)
-  - uid: UID of the email to reply to
-  - text: Plain text reply content (optional)
-  - html: HTML reply content (optional)
-  - body: Alias for 'text' (backward-compat)
-  - replyAll: Reply to all recipients (default: false)
-  - bcc: BCC recipients (optional; merged with account defaultBcc)
-  - includeQuotedOriginal: Include quoted original message content (default: true)
-  - attachments: Array of additional attachments (optional, same shape as imap_send_email)
-  - draftFolder: Override the Drafts folder name (optional)
-  ```
-
 - **imap_save_forward_draft**: Save a forward of an existing email as a draft in the Drafts folder (IMAP only, no SMTP required). Forwards the message to specified recipients with conventional forwarded-message header block. New content appears first, followed by forwarded message header and original content when `includeQuotedOriginal` is true.
   ```
   Parameters:
@@ -779,12 +763,13 @@ sending, drafts, replies, and forwards.
   - body: Alias for 'text' (backward-compat)
   - bcc: BCC recipients (optional; merged with account defaultBcc)
   - includeQuotedOriginal: Include quoted original message content (default: true)
+  - timeZone: IANA time zone for the "Date:" line of the forwarded header (optional; an unknown zone is rejected)
   - includeAttachments: Include attachments from the original message in the forward draft (default: true; set to false to opt out)
   - attachments: Array of additional attachments (optional, same shape as imap_send_email, merged with original attachments when includeAttachments is true)
   - draftFolder: Override the Drafts folder name (optional)
   ```
 
-Both draft tools are **IMAP-only** and do not require SMTP configuration. They work with accounts that have no SMTP server configured, making them ideal for draft-only workflows where you want to compose replies and forwards but not send them automatically.
+`imap_save_forward_draft` is **IMAP-only** and does not require SMTP configuration. It works with accounts that have no SMTP server configured, making it ideal for draft-only workflows where you want to compose forwards without sending them automatically.
 
 Example allowlist configuration for draft-only access (excludes all send functionality):
 ```

@@ -1513,25 +1513,28 @@ export function emailTools(
       body: z.string().optional().describe("Alias for 'text' (backward-compat)"),
       bcc: bccSchema,
       includeQuotedOriginal: z.boolean().default(true).describe('Include quoted original message content'),
+      timeZone: z.string().optional().describe('IANA time zone for the "Date:" line of the forwarded header, e.g. "America/New_York" (default: this machine\'s time zone). An unknown zone is rejected.'),
       includeAttachments: z.boolean().default(true).describe('Include attachments from the original message in the forward draft.'),
       attachments: z.array(attachmentSchema).optional().describe('Additional email attachments'),
       draftFolder: z.string().optional().describe('Override the Drafts folder name (defaults to auto-detected Drafts folder)'),
     }
-  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, to, text, html, body, bcc, includeQuotedOriginal, includeAttachments, draftFolder, attachments }) => {
+  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, to, text, html, body, bcc, includeQuotedOriginal, timeZone, includeAttachments, draftFolder, attachments }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const account = await accountManager.getAccount(accountId);
     if (!account) {
       throw new Error(`Account ${accountId} not found`);
     }
 
+    assertTimeZone(timeZone);
     const resolvedFrom = resolveFrom(account, from);
     const originalEmail = await imapService.getEmailContentForDraft(accountId, folder, uid);
     const normalizedAttachments = await normalizeAttachments(attachments as AttachmentInput[] | undefined);
-    const { text: forwardText, html: forwardHtml } = composeForwardBody(
+    const { text: forwardText, html: forwardHtml } = await composeForwardBody(
       text ?? body,
       html,
       originalEmail,
-      includeQuotedOriginal
+      includeQuotedOriginal,
+      timeZone
     );
 
     // Handle original attachments if requested

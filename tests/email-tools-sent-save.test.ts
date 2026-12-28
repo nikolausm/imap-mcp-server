@@ -17,8 +17,6 @@ const mockServer = {
 
 const mockImapService = {
   appendToSentFolder: vi.fn(),
-  getEmailContent: vi.fn(),
-  getAllAttachments: vi.fn(),
 };
 
 const account: any = {
@@ -38,29 +36,6 @@ const mockSmtpService = {
 };
 
 const sendArgs = { accountId: 'acc1', to: 'rcpt@example.com', subject: 'Hi', text: 'Hello' };
-
-const mockOriginalEmail = {
-  uid: 1,
-  from: 'Alice <alice@example.org>',
-  to: ['user@example.com'],
-  cc: [],
-  subject: 'Original',
-  date: new Date('2026-01-01T12:00:00Z'),
-  messageId: '<orig@example.com>',
-  textContent: 'Original message',
-  htmlContent: '<p>Original message</p>',
-  attachments: [{ filename: 'file.pdf', contentType: 'application/pdf', size: 1000 }],
-  customKeywords: [],
-  flags: [],
-  headers: {},
-};
-
-const mockAttachment = {
-  filename: 'file.pdf',
-  content: Buffer.from('pdf content'),
-  contentType: 'application/pdf',
-  size: 1000,
-};
 
 describe('imap_send_email Sent-copy reporting', () => {
   beforeEach(() => {

@@ -117,6 +117,10 @@ interface EmailContentOptions {
   // Draft composition: use skipHtmlToText:true to preserve genuine text/plain
   // and get clean textAsHtml. Internal only, not exposed as MCP parameter.
   skipHtmlToText?: boolean;
+  // Draft composition only: also expose mailparser's textAsHtml on the returned
+  // EmailContent. Default false so normal retrieval never carries an additional
+  // (uncapped) HTML copy of the message across the MCP boundary.
+  includeTextAsHtml?: boolean;
 }
 
 /**
@@ -806,7 +810,7 @@ export class ImapService {
     folderName: string,
     uid: number
   ): Promise<EmailContent> {
-    return this.getEmailContent(accountId, folderName, uid, { bodyFormat: 'html', skipHtmlToText: true });
+    return this.getEmailContent(accountId, folderName, uid, { bodyFormat: 'html', skipHtmlToText: true, includeTextAsHtml: true });
   }
 
   /**
@@ -835,6 +839,7 @@ export class ImapService {
       markdownThreshold = 200,
       bodyMaxLength,
       skipHtmlToText = false,
+      includeTextAsHtml = false,
     } = options;
 
     const parsed = await simpleParser(source, { skipHtmlToText });
@@ -902,9 +907,9 @@ export class ImapService {
       }
     }
 
-    // textAsHtml is populated by mailparser with skipHtmlToText option
-    // Contains clean HTML representation without Outlook/Word markup
-    const textAsHtml = parsed.textAsHtml;
+    // textAsHtml is only exposed on the draft-composition path (includeTextAsHtml);
+    // normal retrieval must not carry an additional uncapped HTML copy of the message.
+    const textAsHtml = includeTextAsHtml ? parsed.textAsHtml : undefined;
 
     return {
       uid,
