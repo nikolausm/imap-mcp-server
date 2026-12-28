@@ -129,7 +129,7 @@ export function folderTools(
 
   // Get unread count tool
   server.registerTool('imap_get_unread_count', {
-    description: 'Count unread (unseen) emails per folder, plus a total. Use for "how many unread do I have?" overviews. Defaults to all folders; pass a folders list to limit scope and speed it up.',
+    description: 'Count unread (unseen) emails per folder, plus a total. Use for "how many unread do I have?" overviews. Defaults to all folders; pass a folders list to limit scope and speed it up. The result always includes complete (true/false) and failedFolders: folders that could not be checked are omitted from byFolder (never reported as 0), listed by name in failedFolders, and totalUnread is then only the subtotal of successfully checked folders — say so instead of stating it as the full total.',
     inputSchema: {
       ...accountSelector,
       folders: z.array(z.string()).optional().describe('List of folders to check (default: all)'),
@@ -140,26 +140,31 @@ export function folderTools(
     const foldersToCheck = folders || allFolders.map(f => f.name);
     
     const unreadCounts: Record<string, number> = {};
+    const failedFolders: string[] = [];
     let totalUnread = 0;
-    
+
     for (const folderName of foldersToCheck) {
       try {
         const unreadMessages = await imapService.searchEmails(accountId, folderName, { seen: false });
         const count = unreadMessages.length;
         unreadCounts[folderName] = count;
         totalUnread += count;
-      } catch (error) {
-        // Skip folders that can't be accessed
-        unreadCounts[folderName] = 0;
+      } catch {
+        // A folder that can't be checked must not read as "0 unread": omit it
+        // from byFolder and name it in failedFolders instead. The exception
+        // text is deliberately not surfaced — it can carry server/user details.
+        failedFolders.push(folderName);
       }
     }
-    
+
     return {
       content: [{
         type: 'text',
         text: JSON.stringify({
           totalUnread,
           byFolder: unreadCounts,
+          complete: failedFolders.length === 0,
+          failedFolders,
         }, null, 2)
       }]
     };
