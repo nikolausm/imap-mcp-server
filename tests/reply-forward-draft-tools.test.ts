@@ -86,21 +86,24 @@ describe('Forward Draft Helpers', () => {
   });
 
   describe('Deeply nested HTML conversion', () => {
-    // html-to-text's recursive walk overflows the call stack on deeply nested
-    // markup (~2000+ levels), which untrusted email HTML can reach through the
-    // quoting path. limits.maxDepth bounds the walk, mirroring the mitigation
-    // mailparser applies to its own HTML-to-text conversion.
-    it('should complete forward conversion for deeply nested HTML-only email without stack overflow', async () => {
+    // Deeply nested markup (~2000+ levels) overflows the call stack of a
+    // recursive HTML-to-text walk, which untrusted email HTML can reach through
+    // the quoting path. mailparser refuses conversion past 1000 levels and
+    // htmlToPlainText surfaces that refusal as an explicit error, so the path
+    // stays bounded and never crashes. Necessarily changed expectation: the
+    // forward now rejects with the conversion error instead of completing with
+    // best-effort fallback text.
+    it('should reject cleanly with a bounded conversion error for deeply nested HTML-only email, without stack overflow', async () => {
       const deepHtml = '<div>'.repeat(10000) + 'Deep content' + '</div>'.repeat(10000);
       const base = { ...mockOriginalEmail, headers: { 'content-type': 'text/html' }, textContent: undefined };
 
-      // htmlContent fallback branch (textAsHtml unavailable)
-      const viaHtmlContent = await composeForwardBody('Please see this', undefined, { ...base, textAsHtml: undefined, htmlContent: deepHtml }, true);
-      expect(viaHtmlContent.text).toContain('---------- Forwarded message ----------');
+      // htmlContent branch (textAsHtml unavailable)
+      await expect(composeForwardBody('Please see this', undefined, { ...base, textAsHtml: undefined, htmlContent: deepHtml }, true))
+        .rejects.toThrow(/conversion refused/);
 
       // textAsHtml branch
-      const viaTextAsHtml = await composeForwardBody('Please see this', undefined, { ...base, textAsHtml: deepHtml, htmlContent: undefined }, true);
-      expect(viaTextAsHtml.text).toContain('---------- Forwarded message ----------');
+      await expect(composeForwardBody('Please see this', undefined, { ...base, textAsHtml: deepHtml, htmlContent: undefined }, true))
+        .rejects.toThrow(/conversion refused/);
     });
   });
 

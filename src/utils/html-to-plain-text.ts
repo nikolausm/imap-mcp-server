@@ -9,10 +9,11 @@ import { simpleParser } from 'mailparser';
  *
  * mailparser bounds its conversion (nesting deeper than 1000 levels is
  * refused) and reports the refusal on the result as `textConversionError`.
- * Only a refused conversion falls back to minimal tag stripping, so callers
- * still get readable text instead of nothing; a legitimately empty conversion
- * (HTML with no visible text, e.g. script/style only) is returned as empty —
- * tag stripping must not turn normally invisible content into delivered text.
+ * A refused conversion raises an explicit error instead of falling back to
+ * tag stripping: a tag-stripping fallback cannot distinguish visible text
+ * from normally invisible script/style content and would deliver the latter
+ * as plain text. A legitimately empty conversion (HTML with no visible
+ * text, e.g. script/style only) returns an empty string.
  */
 export async function htmlToPlainText(html: string): Promise<string> {
   if (!html || !html.trim()) return '';
@@ -30,44 +31,16 @@ export async function htmlToPlainText(html: string): Promise<string> {
   const parsed = await simpleParser(source);
   // mailparser distinguishes a refused conversion (textConversionError set:
   // nesting-depth/length limits or a parser failure) from a legitimately
-  // empty one. Fall back to tag stripping only when the conversion was
-  // refused; an empty result without an error means the HTML has no visible
-  // text, which tag stripping would wrongly deliver as plain text.
-  if ((parsed as { textConversionError?: Error }).textConversionError) {
-    // Conversion refused (e.g. mailparser's nesting-depth limit): fall back to
-    // stripping tags. Link URLs and list structure are lost in this path;
-    // entity references are decoded.
-    return stripTagsFallback(html);
+  // empty one. Refused conversions surface an explicit error; returning
+  // best-effort text here would require a tag-stripping fallback that cannot
+  // tell visible text from invisible script/style content.
+  const conversionError = (parsed as { textConversionError?: Error }).textConversionError;
+  if (conversionError) {
+    throw new Error(`HTML to plain-text conversion refused: ${conversionError.message}`);
   }
   const text = parsed.text;
   if (typeof text === 'string' && text.trim() !== '') return text;
   return '';
-}
-
-const BASIC_ENTITIES: Record<string, string> = {
-  '&lt;': '<',
-  '&gt;': '>',
-  '&quot;': '"',
-  '&apos;': "'",
-  '&nbsp;': ' ',
-};
-
-function fromCodePointSafe(n: number): string {
-  // Out-of-range code points and lone surrogates decode to nothing, consistently
-  // with the existing invalid-code-point handling.
-  return Number.isInteger(n) && n >= 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff)
-    ? String.fromCodePoint(n)
-    : '';
-}
-
-function decodeBasicEntities(s: string): string {
-  // Numeric and named references first, &amp; last, so that e.g. "&amp;lt;"
-  // correctly decodes to the literal text "&lt;" rather than "<".
-  return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => fromCodePointSafe(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_m, dec: string) => fromCodePointSafe(parseInt(dec, 10)))
-    .replace(/&(lt|gt|quot|apos|nbsp);/g, (m) => BASIC_ENTITIES[m] ?? m)
-    .replace(/&amp;/g, '&');
 }
 
 /**
@@ -96,11 +69,4 @@ export function stripHtmlTags(html: string, replacement = ''): string {
     i = gt + 1;
   }
   return out;
-}
-
-function stripTagsFallback(html: string): string {
-  // Linear whitespace collapse: upstream's normalizeWhitespace trims lines with
-  // an anchored /[ \t]+$/g pattern that is quadratic on the long space runs a
-  // tag-stripped deep document produces.
-  return decodeBasicEntities(stripHtmlTags(html, ' ')).replace(/\s+/g, ' ').trim();
 }

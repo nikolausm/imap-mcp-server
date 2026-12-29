@@ -59,22 +59,35 @@ describe('htmlToPlainText', () => {
 
   it('returns empty text for HTML with no visible content instead of leaking invisible script/style text', async () => {
     // mailparser converts these legitimately to empty text (no
-    // textConversionError); the tag-stripping fallback must not run and
-    // deliver normally invisible content as plain text.
+    // textConversionError), so no error is raised and no content is invented.
     expect(await htmlToPlainText('<script>alert(1)</script>')).toBe('');
     expect(await htmlToPlainText('<style>.x{}</style><!-- comment -->')).toBe('');
   });
 
-  it('falls back to tag stripping when mailparser refuses deep nesting, preserving content and decoding entities', async () => {
+  it('rejects with an explicit conversion error when mailparser refuses deep nesting', async () => {
+    // Necessarily changed expectation: refused conversions no longer fall back
+    // to tag stripping (which could not distinguish visible text from invisible
+    // script/style content); they surface an explicit error instead.
     const deep = '<div>'.repeat(5000) + 'Fish &amp; Chips' + '</div>'.repeat(5000);
-    const out = await htmlToPlainText(deep);
-    expect(out).toContain('Fish & Chips');
+    await expect(htmlToPlainText(deep)).rejects.toThrow(/conversion refused/);
   });
 
-  it('drops out-of-range and surrogate-range numeric entities in the fallback', async () => {
-    const deep = '<div>'.repeat(5000) + '&#x110000;&#xD800;&#65;' + '</div>'.repeat(5000);
-    const out = await htmlToPlainText(deep);
-    expect(out).toBe('A');
+  it('does not expose script/style content when conversion is refused, including mixed-case tags', async () => {
+    // Reported discrepancy: the tag-stripping fallback delivered normally
+    // invisible script/style content as plain text on refused conversions.
+    // Mixed-case tags must not bypass the protection; no content is returned
+    // at all — the refusal surfaces as an explicit error.
+    const deep = (inner: string) => '<div>'.repeat(5000) + inner + '</div>'.repeat(5000);
+    await expect(htmlToPlainText(deep('<p>Visible text</p><script>alert(1)</script><style>.x{}</style>')))
+      .rejects.toThrow(/conversion refused/);
+    await expect(htmlToPlainText(deep('<p>Visible text</p><ScRiPt>alert(1)</sCrIpT><STYLE>.x{}</STYLE><!-- hidden -->')))
+      .rejects.toThrow(/conversion refused/);
+  });
+
+  it('drops mixed-case script/style content on successful conversion', async () => {
+    // Successful conversions already exclude invisible content, any tag case.
+    const out = await htmlToPlainText('<p>Visible text</p><SCRIPT>alert(1)</SCRIPT><Style>.x{}</Style>');
+    expect(out).toBe('Visible text');
   });
 
   it('handles malformed HTML without throwing', async () => {
