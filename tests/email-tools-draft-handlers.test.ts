@@ -423,4 +423,41 @@ describe('Real MIME round-trip: content preservation via real parser', () => {
     expect(mockImapService.getEmailContentForDraft).not.toHaveBeenCalled();
     expect(mockImapService.appendMessage).not.toHaveBeenCalled();
   });
+
+  it('surfaces refused HTML conversion as a clear error and appends no draft (caller HTML and HTML-only original)', async () => {
+    const deepHtml = '<div>'.repeat(5000) + 'Deep content' + '</div>'.repeat(5000);
+    const refusalMessage = /HTML to plain-text conversion refused: HTML nested deeper than 1000 levels/;
+
+    // Caller-supplied HTML path: deriving the text/plain part from `html` is refused
+    await expect(saveForwardDraftHandler({
+      accountId: 'acc1',
+      folder: 'INBOX',
+      uid: 1,
+      to: 'friend@example.com',
+      html: deepHtml,
+      includeQuotedOriginal: false,
+    })).rejects.toThrow(refusalMessage);
+    expect(mockSmtpService.composeRaw).not.toHaveBeenCalled();
+    expect(mockImapService.appendMessage).not.toHaveBeenCalled();
+
+    // HTML-only original path: deriving the quoted plain text is refused
+    mockImapService.getEmailContentForDraft.mockResolvedValueOnce({
+      ...mockOriginalEmail,
+      headers: { 'content-type': 'text/html' },
+      textContent: undefined,
+      htmlContent: deepHtml,
+      textAsHtml: undefined,
+    });
+    await expect(saveForwardDraftHandler({
+      accountId: 'acc1',
+      folder: 'INBOX',
+      uid: 1,
+      to: 'friend@example.com',
+      text: 'See below',
+      includeQuotedOriginal: true,
+      includeAttachments: false,
+    })).rejects.toThrow(refusalMessage);
+    expect(mockSmtpService.composeRaw).not.toHaveBeenCalled();
+    expect(mockImapService.appendMessage).not.toHaveBeenCalled();
+  });
 });

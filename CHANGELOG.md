@@ -24,6 +24,7 @@ The new tool enables **draft-only workflows** where users can compose forwards w
 ### Fixed
 - `imap_save_forward_draft` attachment diagnostics now report indices that match the actual attachment order (original attachments first, then caller-supplied attachments).
 - When only HTML content is supplied, `imap_save_forward_draft` derives the text/plain part from it so the caller's new message appears in both MIME parts.
+- When mailparser refuses HTML-to-plain-text conversion (for example HTML nested deeper than its 1000-level safety limit), `imap_save_forward_draft` returns an explicit error and saves no draft, instead of generating potentially incorrect plain text from a tag-stripping fallback. Legitimately empty conversions (HTML with no visible text) still produce an empty plain-text part.
 
 ## [2.4.0] - 2026-12-27
 
