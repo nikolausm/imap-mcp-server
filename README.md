@@ -219,6 +219,13 @@ The setup wizard includes pre-configured settings for:
 - Posteo
 - Custom IMAP servers
 
+#### Free Custom Domain Email manual setup
+
+For a mailbox hosted by [Free Custom Domain Email](https://freecustomdomain.email/), generate a mailbox app password under **Mail apps** in the provider portal. Choose **Custom/Other Provider** in the local setup wizard, then enter the full mailbox address and its app password.
+
+- Under **IMAP Settings**, enter `mail.freecustomdomain.email` and port `993`.
+- To configure outgoing mail, select **Enable SMTP**, enter `mail.freecustomdomain.email` and port `465`, and select **Use secure connection (TLS/SSL)** and **Use same credentials as IMAP**.
+
 ## Configuration
 
 ### Claude Code (CLI)
