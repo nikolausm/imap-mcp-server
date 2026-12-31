@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>IMAP Account Setup - MCP Server</title>
-    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet" integrity="sha512-wnea99uKIC3TJF7v4eKk4Y+lMz2Mklv18+r4na2Gn1abDRPPOeef95xTzdwGD9e6zXJBteMIhZ1+68QC5byJZw==" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" integrity="sha512-DTOQO9RWCH3ppGqcWaEA1BIZOC6xxalwEsw9c2QQeAIftl+Vegovlnee1c9QX4TctnWMn13TZye+giMm8e2LwA==" crossorigin="anonymous" referrerpolicy="no-referrer" />
     <style>
         .provider-card {
@@ -98,12 +98,12 @@
                 <div class="max-w-2xl mx-auto bg-white rounded-lg shadow p-6">
                     <form id="accountForm">
                         <div class="mb-4">
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Account Name</label>
+                            <label for="accountName" class="block text-sm font-medium text-gray-700 mb-2">Account Name</label>
                             <input type="text" id="accountName" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="e.g., Personal Gmail" required>
                         </div>
                         
                         <div class="mb-4">
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Email Address</label>
+                            <label for="email" class="block text-sm font-medium text-gray-700 mb-2">Email Address</label>
                             <input type="email" id="email" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="your@email.com" required>
                             <label class="flex items-start gap-2 mt-2 cursor-pointer">
                                 <input type="checkbox" id="imapUsernameFromEnv" class="w-4 h-4 mt-0.5 text-blue-600 rounded">
@@ -112,7 +112,7 @@
                         </div>
 
                         <div class="mb-4">
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Password</label>
+                            <label for="password" class="block text-sm font-medium text-gray-700 mb-2">Password</label>
                             <div class="relative">
                                 <input type="password" id="password" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 pr-10">
                                 <button type="button" onclick="togglePassword()" class="absolute right-2 top-2 text-gray-500 hover:text-gray-700">
@@ -133,16 +133,16 @@
                                     <h4 class="text-sm font-medium text-gray-700 mb-2">IMAP Settings</h4>
                                     <div class="grid grid-cols-2 gap-4">
                                         <div>
-                                            <label class="block text-sm font-medium text-gray-700 mb-2">IMAP Server</label>
+                                            <label for="imapHost" class="block text-sm font-medium text-gray-700 mb-2">IMAP Server</label>
                                             <input type="text" id="imapHost" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
                                         </div>
                                         <div>
-                                            <label class="block text-sm font-medium text-gray-700 mb-2">IMAP Port</label>
+                                            <label for="imapPort" class="block text-sm font-medium text-gray-700 mb-2">IMAP Port</label>
                                             <input type="number" id="imapPort" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
                                         </div>
                                     </div>
                                     <div class="mt-3">
-                                        <label class="block text-sm font-medium text-gray-700 mb-2">IMAP Username</label>
+                                        <label for="imapUsername" class="block text-sm font-medium text-gray-700 mb-2">IMAP Username</label>
                                         <input type="text" id="imapUsername" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Leave blank to use email address">
                                         <p class="text-xs text-gray-500 mt-1">Only set this if your IMAP username is different from your email address. To keep it out of the config, use the "Do not save" option next to the email field above.</p>
                                     </div>
@@ -158,11 +158,11 @@
                                     <div id="smtpSettings" class="hidden space-y-4">
                                         <div class="grid grid-cols-2 gap-4">
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-2">SMTP Server</label>
+                                                <label for="smtpHost" class="block text-sm font-medium text-gray-700 mb-2">SMTP Server</label>
                                                 <input type="text" id="smtpHost" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
                                             </div>
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-2">SMTP Port</label>
+                                                <label for="smtpPort" class="block text-sm font-medium text-gray-700 mb-2">SMTP Port</label>
                                                 <input type="number" id="smtpPort" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="587">
                                             </div>
                                         </div>
@@ -176,7 +176,7 @@
                                         </div>
                                         <div id="smtpAuthFields" class="hidden grid grid-cols-2 gap-4">
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-2">SMTP Username</label>
+                                                <label for="smtpUser" class="block text-sm font-medium text-gray-700 mb-2">SMTP Username</label>
                                                 <input type="text" id="smtpUser" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
                                                 <label class="flex items-start gap-2 mt-2 cursor-pointer">
                                                     <input type="checkbox" id="smtpUsernameFromEnv" class="w-4 h-4 mt-0.5 text-blue-600 rounded">
@@ -184,7 +184,7 @@
                                                 </label>
                                             </div>
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-2">SMTP Password</label>
+                                                <label for="smtpPassword" class="block text-sm font-medium text-gray-700 mb-2">SMTP Password</label>
                                                 <input type="password" id="smtpPassword" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
                                                 <label class="flex items-start gap-2 mt-2 cursor-pointer">
                                                     <input type="checkbox" id="smtpPasswordFromEnv" class="w-4 h-4 mt-0.5 text-blue-600 rounded">

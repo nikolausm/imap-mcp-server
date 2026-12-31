@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Stored credentials are encrypted with AES-256-GCM, which also detects tampering. Credentials saved by older versions (AES-256-CBC) are still read, and are re-encrypted the next time the account store is saved. **Versions 2.4.0 and older cannot read a store after that.** Tests in `tests/account-manager.test.ts`.
+- Setup wizard: in network mode the token exchange always redirects to `/` and sets the cookie from the server's own token. The Tailwind stylesheet is loaded with an integrity hash.
+- Build and install scripts: `npm ci --ignore-scripts`, third-party GitHub Actions pinned to commits, HTTPS-only downloads, and no unpinned npm upgrade in the release job.
+
+### Fixed
+- Setup wizard: editing an account without typing a new password no longer sends a placeholder password to the mail server. Form labels are linked to their fields for screen readers, and a failure to start the server is reported.
+
 ### Added
 - `imap_save_reply_draft`: saves a reply as a draft with the original quoted like Outlook's Reply / Reply All (header block, the original's formatted HTML and `<head>` styles, inline images re-attached under their Content-IDs). The original is read on the server, so long threads keep their layout without passing through the caller. An HTML-only reply also gets a generated plain-text part; malformed `cid:` escapes in the original don't stop the draft; `uid` must be a whole number from 1 to 2^32-1. Not in `READ_ONLY_TOOLS`. Never sends. `replyAll` defaults to `false`, like `imap_reply_to_email`; the subject uses the shared `replySubject()` helper, so an existing `Re:`/`AW:` prefix is not stacked (#203); an unknown `timeZone` is rejected with a clear error before any mailbox access.
 - `imap_get_dmarc_report`: read-only tool (in `READ_ONLY_TOOLS`) that decodes DMARC aggregate report attachments (.zip incl. data descriptors, .xml.gz, .xml) into totals, per-report metadata and a cross-report `issues` list. No new dependencies (zlib only). Every input path is bounded: the email's server-reported size is checked before it is downloaded or MIME-parsed (8 MB), then attachments per email (10), email bytes per call (40 MB), attachment size, ZIP entry count, decoded size per report (raw XML, gzip, stored and deflated ZIP entries, checked against both the declared and the actual size), decoded total per call, UIDs per call, and records/issues returned. Record counts must be non-negative safe integers and every total is overflow-checked; a malformed report is returned as an error, never as a pass. The XML is read in one forward pass, so unclosed or unterminated tags cannot make parsing quadratic. No network access other than IMAP. Tests in `tests/dmarc.test.ts`.

@@ -10,7 +10,7 @@ control**.
   MCP process (stdio). It is not a hosted service and does not require any
   account with this project.
 - **Credential storage.** IMAP/SMTP credentials are stored encrypted with
-  **AES-256-CBC** in `~/.imap-mcp/accounts.json`. The encryption key is generated
+  **AES-256-GCM** in `~/.imap-mcp/accounts.json`. The encryption key is generated
   locally and kept at `~/.imap-mcp/.key`. The store directory and both files are
   written owner-only (`0700`/`0600`) so other local users cannot read them;
   anyone who can read both files can read your credentials.
