@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Stored credentials are encrypted with AES-256-GCM, which also detects tampering. Credentials saved by older versions (AES-256-CBC) are still read, and are re-encrypted the next time the account store is saved. **Versions 2.5.0 and older cannot read a store after that.** Tests in `tests/account-manager.test.ts`.
+- Setup wizard: in network mode the token exchange always redirects to `/` and sets the cookie from the server's own token. The Tailwind stylesheet is loaded with an integrity hash.
+- Build and install scripts: `npm ci --ignore-scripts`, third-party GitHub Actions pinned to commits, HTTPS-only downloads, and no unpinned npm upgrade in the release job.
+
+### Fixed
+- Setup wizard: editing an account without typing a new password no longer sends a placeholder password to the mail server. Form labels are linked to their fields for screen readers, and a failure to start the server is reported.
+
 ## [2.5.0] - 2027-01-01
 
 No tool was renamed or removed. Two new tools, `imap_get_dmarc_report` (read-only) and `imap_save_reply_draft`.

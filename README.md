@@ -811,7 +811,7 @@ replacing directory entries.
 
 ## Security
 
-- Credentials are encrypted using AES-256-CBC encryption
+- Credentials are encrypted using AES-256-GCM encryption
 - Encryption keys are stored separately in `~/.imap-mcp/.key`
 - Account configurations are stored in `~/.imap-mcp/accounts.json`
 - The store directory, `.key`, and `accounts.json` are written owner-only
