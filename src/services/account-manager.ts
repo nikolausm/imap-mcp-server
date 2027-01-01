@@ -6,6 +6,9 @@ import crypto from 'crypto';
 import { ImapAccount } from '../types/index.js';
 import { ENV_CREDENTIAL_SUFFIXES, envVarName } from '../utils/env-credentials.js';
 
+/** Marks credentials encrypted with AES-256-GCM; older ones have no prefix. */
+const GCM_PREFIX = 'gcm';
+
 export class AccountManager {
   private configPath: string;
   private accounts: Map<string, ImapAccount> = new Map();
@@ -309,6 +312,7 @@ export class AccountManager {
     const dir = path.dirname(this.configPath);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
 
+    for (const account of this.accounts.values()) this.upgradeLegacyCredentials(account);
     const accounts = Array.from(this.accounts.values());
     await fs.writeFile(this.configPath, JSON.stringify(accounts, null, 2), { mode: 0o600 });
 
@@ -360,18 +364,34 @@ export class AccountManager {
     }
   }
 
+  /** AES-256-GCM, stored as "gcm:iv:tag:ciphertext" (hex). */
   private encrypt(text: string): string {
-    const iv = crypto.randomBytes(16);
+    const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv(
-      'aes-256-cbc',
+      'aes-256-gcm',
       Buffer.from(this.encryptionKey, 'hex'),
       iv
     );
+    const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
 
-    let encrypted = cipher.update(text, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
+    return [GCM_PREFIX, iv.toString('hex'), cipher.getAuthTag().toString('hex'), encrypted.toString('hex')].join(':');
+  }
 
-    return iv.toString('hex') + ':' + encrypted;
+  /**
+   * Re-encrypt credentials written by older versions (AES-256-CBC, "iv:ciphertext")
+   * whenever the store is saved. A value that cannot be decrypted is left as it
+   * is, so saving one account never destroys another one's data.
+   */
+  private upgradeLegacyCredentials(account: ImapAccount): void {
+    for (const holder of [account, account.smtp]) {
+      const value = holder?.password;
+      if (!holder || typeof value !== 'string' || !value.includes(':') || value.startsWith(`${GCM_PREFIX}:`)) continue;
+      try {
+        holder.password = this.encrypt(this.decrypt(value));
+      } catch {
+        // corrupt entry: reported by decryptField when the account is used
+      }
+    }
   }
 
   /**
@@ -380,7 +400,7 @@ export class AccountManager {
    * A missing or empty value (null, undefined, or "") is treated as "no
    * credential" and returns an empty string — the env-override mechanism can
    * still fill it at runtime. A non-empty value that is not a well-formed
-   * encrypted string (missing the "iv:ciphertext" separator, or otherwise
+   * encrypted string (missing the ":" separators, or otherwise
    * undecryptable) is a corrupt entry and throws, rather than being silently
    * swallowed.
    */
@@ -395,6 +415,19 @@ export class AccountManager {
   }
 
   private decrypt(text: string): string {
+    if (text.startsWith(`${GCM_PREFIX}:`)) {
+      const [, iv, tag, data] = text.split(':').map((part) => Buffer.from(part, 'hex'));
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        Buffer.from(this.encryptionKey, 'hex'),
+        iv,
+        { authTagLength: 16 }
+      );
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    }
+
+    // Written by version 2.4.0 or older. Read-only: see upgradeLegacyCredentials.
     const [ivHex, encrypted] = text.split(':');
     const iv = Buffer.from(ivHex, 'hex');
     const decipher = crypto.createDecipheriv(

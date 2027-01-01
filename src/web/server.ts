@@ -210,13 +210,11 @@ export class WebUIServer {
           deny(401, 'Unauthorized: invalid access token.');
           return;
         }
-        res.setHeader('Set-Cookie', `${TOKEN_COOKIE}=${encodeURIComponent(queryToken)}; HttpOnly; SameSite=Strict; Path=/`);
-        // Drop the token from the address bar and browser history.
-        const url = new URL(req.originalUrl, 'http://wizard.invalid');
-        url.searchParams.delete('token');
-        // Collapse leading slashes so the target can never become a
-        // protocol-relative URL ("//evil.example/").
-        res.redirect(302, '/' + url.pathname.replace(/^\/+/, '') + url.search);
+        // Both values are the server's own, never the request's: the cookie holds
+        // the configured token and the redirect always goes to the wizard page,
+        // which also drops the token from the address bar and browser history.
+        res.setHeader('Set-Cookie', `${TOKEN_COOKIE}=${encodeURIComponent(this.accessToken ?? '')}; HttpOnly; SameSite=Strict; Path=/`);
+        res.redirect(302, '/');
         return;
       }
 
@@ -525,5 +523,10 @@ export class WebUIServer {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = parseInt(process.env.PORT || '3000');
   const server = new WebUIServer(port);
-  server.start();
+  try {
+    await server.start();
+  } catch (error) {
+    console.error('Failed to start the web server:', error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
 }

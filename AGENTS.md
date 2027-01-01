@@ -13,7 +13,7 @@ working in this repository.
   - `ImapService` — IMAP protocol via **`imapflow`**, with connection pooling,
     folder operations, search, fetch, move/delete, append (Sent/Drafts).
   - `SmtpService` — outbound mail via **`nodemailer`**; composes raw MIME and sends.
-  - `AccountManager` — account CRUD with **AES-256-CBC** encrypted credential
+  - `AccountManager` — account CRUD with **AES-256-GCM** encrypted credential
     storage at `~/.imap-mcp/accounts.json` (key at `~/.imap-mcp/.key`).
     Credentials can be overridden at read time via environment variables keyed
     by the account's normalized name (uppercase, non-alphanumeric → `_`):

@@ -131,6 +131,11 @@ describe('web wizard in remote mode', () => {
     expect((await request(port, '/api/accounts', { Host: host, Cookie: 'imap_wizard_token=wrong' })).status).toBe(401);
   });
 
+  it('ignores every other part of the URL when redirecting', async () => {
+    const res = await request(port, `/%5Cevil.example?next=//evil.example&token=${TOKEN}`, { Host: host });
+    expect(res.headers.location).toBe('/');
+  });
+
   it('exchanges ?token= for an HttpOnly SameSite=Strict cookie and drops it from the URL', async () => {
     const res = await request(port, `/?token=${TOKEN}`, { Host: host });
 
@@ -145,7 +150,7 @@ describe('web wizard in remote mode', () => {
   it('never redirects off-site after the token exchange', async () => {
     const res = await request(port, `/x/..//evil.example/?token=${TOKEN}`, { Host: host });
     expect(res.status).toBe(302);
-    expect(res.headers.location).toBe('/evil.example/');
+    expect(res.headers.location).toBe('/');
   });
 
   it('answers a malformed cookie with 401, not a 500 stack trace', async () => {
