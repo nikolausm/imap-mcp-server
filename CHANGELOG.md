@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `imap_get_dmarc_report`: read-only tool (in `READ_ONLY_TOOLS`) that decodes DMARC aggregate report attachments (.zip incl. data descriptors, .xml.gz, .xml) into totals, per-report metadata and a cross-report `issues` list. No new dependencies (zlib only). Every input path is bounded: the email's server-reported size is checked before it is downloaded or MIME-parsed (8 MB), then attachments per email (10), email bytes per call (40 MB), attachment size, ZIP entry count, decoded size per report (raw XML, gzip, stored and deflated ZIP entries, checked against both the declared and the actual size), decoded total per call, UIDs per call, and records/issues returned. Record counts must be non-negative safe integers and every total is overflow-checked; a malformed report is returned as an error, never as a pass. The XML is read in one forward pass, so unclosed or unterminated tags cannot make parsing quadratic. No network access other than IMAP. Tests in `tests/dmarc.test.ts`.
 - `ImapService.getAllAttachments()`.
 
+### Changed
+- nodemailer 11 (#257). Its new address parser rejects malformed addresses instead of guessing one inside them; well-formed `john@example.com` / `John <john@example.com>` are unaffected.
+- Installs straight from Git (`npx github:nikolausm/imap-mcp-server`, MetaMCP) build `dist/` through a `prepare` script (#255).
+
+### Fixed
+- `imap_save_reply_draft`: the text/plain part written from HTML-only new text is no longer Markdown-escaped (`report_2026.pdf` stayed `report\_2026.pdf`). New helper `htmlToPlainText()` in `src/services/html-to-markdown.ts`, shared with the forward drafts of #194.
+
+### Security
+- HTML to Markdown conversion (`imap_get_email` by default) no longer blocks on crafted mail. The DOM parser took time quadratic in nesting depth (10k nested `<div>`s ~1.4 s, 10k nested tables ~4 s, 30k did not finish). Nesting depth and total nesting work are now estimated in one linear pass before parsing; past the limit (256 levels) the body falls back to a linear tag-strip.
+- `normalizeWhitespace()` is linear: a run of spaces not followed by a newline made its regexes quadratic (40k spaces ~5 s, 200k ~2 min), for text/plain bodies too.
+
 ## [2.4.0] - 2026-12-27
 
 No tool was renamed. The new `cc` inputs are optional; `imap_get_unread_count` gains two response fields.
