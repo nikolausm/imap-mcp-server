@@ -33,7 +33,7 @@ export function draftTools(server: McpServer, imap: ImapService, accounts: Accou
     return result(await service.list(selected, folder, limit));
   });
   server.registerTool('imap_read_draft', {
-    description: 'Read an exact saved draft for review, including recipients, bodies, attachment metadata, raw MIME base64, and contentHash. No Seen flag changes.',
+    description: 'Read an exact saved draft for review, including recipients, bodies, attachment metadata, raw MIME base64, contentHash, and current accountDefaultBcc (applied by the send workflow). No Seen flag changes.',
     inputSchema: { draft: draftReferenceSchema },
-  }, async ({ draft }) => result(await service.read(await account(draft.accountId), draft)));
+  }, async ({ draft }) => { const selected = await account(draft.accountId); return result({ ...await service.read(selected, draft), accountDefaultBcc: selected.defaultBcc ?? null }); });
 }
