@@ -1,8 +1,8 @@
 /**
- * Optional allowlist of destination folders for imap_move_email.
+ * Optional allowlist of destination folders for imap_move_email and imap_copy_email.
  *
  * `IMAP_MCP_MOVE_ALLOWED_FOLDERS` is a comma-separated list of folder names
- * (e.g. `Trash,INBOX`). When it is set, a move whose target is not on the list
+ * (e.g. `Trash,INBOX`). When it is set, a move or copy whose target is not on the list
  * is refused before any IMAP call is made, so `createDestinationIfMissing`
  * can't create a folder outside the list either. When the variable is unset or
  * empty, every destination is allowed (original behavior).
@@ -36,13 +36,15 @@ export function isMoveTargetAllowed(targetFolder: string, allowed: string[]): bo
 
 /**
  * Check a destination against the allowlist.
- * Returns `null` when the move is allowed, or a caller-facing error message.
+ * Returns `null` when the move (or copy) is allowed, or a caller-facing error message.
  */
 export function checkMoveTarget(
   targetFolder: string,
-  allowed: string[] | null = parseMoveAllowedFolders()
+  allowed: string[] | null = parseMoveAllowedFolders(),
+  operation: 'move' | 'copy' = 'move'
 ): string | null {
   if (!allowed) return null;
   if (isMoveTargetAllowed(targetFolder, allowed)) return null;
-  return `Moving to ${JSON.stringify(targetFolder)} is not allowed by IMAP_MCP_MOVE_ALLOWED_FOLDERS (allowed: ${allowed.map(f => JSON.stringify(f)).join(', ')}; names must match exactly, except INBOX). No messages were moved.`;
+  const [verb, done] = operation === 'copy' ? ['Copying', 'copied'] : ['Moving', 'moved'];
+  return `${verb} to ${JSON.stringify(targetFolder)} is not allowed by IMAP_MCP_MOVE_ALLOWED_FOLDERS (allowed: ${allowed.map(f => JSON.stringify(f)).join(', ')}; names must match exactly, except INBOX). No messages were ${done}.`;
 }
