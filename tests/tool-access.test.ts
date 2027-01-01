@@ -12,6 +12,10 @@ const DESTRUCTIVE_TOOLS = [
   'imap_bulk_delete',
   'imap_bulk_delete_by_search',
   'imap_send_email',
+  'imap_update_draft',
+  'imap_send_draft',
+  'imap_release_failed_draft_attempt',
+  'imap_clear_sent_draft_status',
   'imap_reply_to_email',
   'imap_forward_email',
   'imap_move_email',
@@ -119,6 +123,8 @@ describe('READ_ONLY_TOOLS subset', () => {
   it('includes core read tools', () => {
     expect(READ_ONLY_TOOLS).toContain('imap_search_emails');
     expect(READ_ONLY_TOOLS).toContain('imap_get_email');
+    expect(READ_ONLY_TOOLS).toContain('imap_list_drafts');
+    expect(READ_ONLY_TOOLS).toContain('imap_read_draft');
     expect(READ_ONLY_TOOLS).toContain('imap_list_folders');
   });
 
