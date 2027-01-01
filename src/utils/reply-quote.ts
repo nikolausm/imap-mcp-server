@@ -9,7 +9,7 @@
  * working. Kept free of I/O so it can be unit-tested directly.
  */
 
-import { htmlToMarkdown } from '../services/html-to-markdown.js';
+import { htmlToPlainText } from '../services/html-to-markdown.js';
 
 /** Largest IMAP UID (RFC 3501: non-zero 32-bit unsigned). */
 export const MAX_IMAP_UID = 0xffffffff;
@@ -26,7 +26,7 @@ export function isValidUid(uid: unknown): uid is number {
  */
 export function newMessageText(newHtml?: string, newText?: string): string {
   if (newText !== undefined && newText !== '') return newText;
-  return newHtml ? htmlToMarkdown(newHtml) : '';
+  return newHtml ? htmlToPlainText(newHtml) : '';
 }
 
 export interface QuoteOriginal {
