@@ -347,6 +347,33 @@ The read-only subset is: `imap_list_accounts`, `imap_connect`, `imap_disconnect`
 `imap_get_unread_count`, `imap_check_spam`, `imap_domain_stats`,
 `imap_list_spam_domains`, `imap_get_dmarc_report`.
 
+### Your own spam domains
+
+`imap_check_spam` compares sender domains with a short built-in list. Three
+environment variables add your own names. All three are optional and match the
+exact domain of the sender address.
+
+| Variable | Effect |
+| --- | --- |
+| `IMAP_SPAM_DOMAINS` | Comma-separated domains to treat as spam, in `imap_check_spam` and `imap_delete_spam`. |
+| `IMAP_WHITELIST_DOMAINS` | Comma-separated domains that never count as spam. The whitelist wins over every list. |
+| `IMAP_SPAM_DOMAINS_FILE` | Absolute path of a local text file with one domain per line, for lists too large for an environment variable. Used by `imap_check_spam` only. |
+
+About the file:
+
+- The server only reads it. It never downloads or changes a list. If you refresh
+  the file with a scheduled job, write to a temporary file first and rename it,
+  so that a half-written list is never read.
+- `#` starts a comment. Names are lower-cased and a trailing dot is removed
+  (internationalized names in punycode). Lines that are no domain names are
+  skipped.
+- It is read at start and again when its modification time or size changes. A
+  file over 16 MB or 500,000 domains, or without a single domain name, is refused
+  as a whole. If the file cannot be read or is refused, the last good list stays
+  in use and a line on stderr says why.
+- A hit has its own `reason` and the confidence `medium`. `imap_delete_spam`
+  ignores the file, so a wrong entry in it cannot delete a message.
+
 ### Logging moves
 
 `IMAP_MCP_MOVE_LOG` keeps an audit trail of `imap_move_email`, which is useful

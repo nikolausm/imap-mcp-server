@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `IMAP_SPAM_DOMAINS_FILE` (#262): a local file with the user's own spam domains, one per line, for lists too large for `IMAP_SPAM_DOMAINS`. Off by default, read-only, no network access. Read at start and again when its modification time or size changes; a file over 16 MB or 500,000 domains, or without a single domain name, is refused as a whole, and after any failure the last good list stays in use. `imap_check_spam` reports a hit with its own reason; `imap_delete_spam` ignores the file, and the whitelist wins. Tests in `tests/spam-domains-file.test.ts`.
+
 ### Security
 - Stored credentials are encrypted with AES-256-GCM, which also detects tampering. Credentials saved by older versions (AES-256-CBC) are still read, and are re-encrypted the next time the account store is saved. **Versions 2.5.0 and older cannot read a store after that.** Tests in `tests/account-manager.test.ts`.
 - Setup wizard: in network mode the token exchange always redirects to `/` and sets the cookie from the server's own token. The Tailwind stylesheet is loaded with an integrity hash.

@@ -1,3 +1,5 @@
+import { SpamDomainsFile } from '../utils/spam-domains-file.js';
+
 // Known spam/disposable email domains
 // This list can be extended or loaded from external sources
 const KNOWN_SPAM_DOMAINS: Set<string> = new Set([
@@ -118,6 +120,7 @@ export interface HeaderRedFlag {
 export class SpamService {
   private customSpamDomains: Set<string> = new Set();
   private customWhitelistDomains: Set<string> = new Set();
+  private spamDomainsFile?: SpamDomainsFile;
 
   constructor() {
     // Load any custom domains from environment or config
@@ -136,6 +139,12 @@ export class SpamService {
     if (whitelist) {
       whitelist.split(',').forEach(d => this.customWhitelistDomains.add(d.trim().toLowerCase()));
     }
+
+    // A list too large for an environment variable: a local file, off by default
+    const file = process.env.IMAP_SPAM_DOMAINS_FILE?.trim();
+    if (file) {
+      this.spamDomainsFile = new SpamDomainsFile(file);
+    }
   }
 
   extractDomain(email: string): string | null {
@@ -150,7 +159,12 @@ export class SpamService {
     return null;
   }
 
-  checkEmail(email: string): SpamCheckResult {
+  /**
+   * @param useDomainsFile Also look the domain up in IMAP_SPAM_DOMAINS_FILE.
+   *                       Off unless asked for, so nothing that deletes mail
+   *                       can act on an entry of that file.
+   */
+  checkEmail(email: string, useDomainsFile = false): SpamCheckResult {
     const domain = this.extractDomain(email);
 
     if (!domain) {
@@ -185,6 +199,17 @@ export class SpamService {
       };
     }
 
+    // Check the user's own list file
+    if (useDomainsFile && this.spamDomainsFile?.has(domain)) {
+      return {
+        email,
+        domain,
+        isSpam: true,
+        reason: 'Domain is in the list file (IMAP_SPAM_DOMAINS_FILE)',
+        confidence: 'medium',
+      };
+    }
+
     // Check suspicious patterns
     for (const pattern of SUSPICIOUS_PATTERNS) {
       if (pattern.test(domain)) {
@@ -206,13 +231,15 @@ export class SpamService {
     };
   }
 
-  checkEmails(emails: Array<{ from: string; uid: number; subject: string }>): {
+  checkEmails(emails: Array<{ from: string; uid: number; subject: string }>, useDomainsFile = false): {
     spam: SpamCheckResult[];
     clean: SpamCheckResult[];
     domainStats: DomainStats[];
   } {
+    if (useDomainsFile) this.spamDomainsFile?.refresh();
+
     const results = emails.map(e => ({
-      ...this.checkEmail(e.from),
+      ...this.checkEmail(e.from, useDomainsFile),
       uid: e.uid,
       subject: e.subject,
     }));

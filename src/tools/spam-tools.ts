@@ -10,7 +10,7 @@ export function spamTools(
 ): void {
   // Check emails for spam
   server.registerTool('imap_check_spam', {
-    description: 'Check emails in a folder for spam. Combines sender-domain checks (known spam/disposable domains, suspicious patterns) with deterministic raw-header analysis: bulk-mailer X-Mailer/User-Agent signatures, Precedence: bulk, DMARC/SPF/DKIM failures in Authentication-Results, and List-Unsubscribe / Reply-To domains that do not match the sender. Header checks catch scam mail from fresh, unlisted domains that pass the domain check. Returns domain-based spam, a separate list of header-flagged mails, and domain statistics.',
+    description: 'Check emails in a folder for spam. Combines sender-domain checks (known spam/disposable domains, a local list file if IMAP_SPAM_DOMAINS_FILE is set, suspicious patterns) with deterministic raw-header analysis: bulk-mailer X-Mailer/User-Agent signatures, Precedence: bulk, DMARC/SPF/DKIM failures in Authentication-Results, and List-Unsubscribe / Reply-To domains that do not match the sender. Header checks catch scam mail from fresh, unlisted domains that pass the domain check. Returns domain-based spam, a separate list of header-flagged mails, and domain statistics.',
     inputSchema: {
       accountId: z.string().describe('Account ID'),
       folder: z.string().default('INBOX').describe('Folder name'),
@@ -33,7 +33,7 @@ export function spamTools(
       subject: m.subject,
     }));
 
-    const result = spamService.checkEmails(emailData);
+    const result = spamService.checkEmails(emailData, true);
 
     // Header-based indicators — analyzed for every checked message, so scam
     // mail from a fresh/unlisted domain (which passes the domain check) is
@@ -90,7 +90,7 @@ export function spamTools(
 
   // Delete spam emails
   server.registerTool('imap_delete_spam', {
-    description: 'Find and delete emails from known spam/disposable email domains.',
+    description: 'Find and delete emails from known spam/disposable email domains. Domains that are only in the IMAP_SPAM_DOMAINS_FILE list are ignored here; imap_check_spam reports them.',
     inputSchema: {
       accountId: z.string().describe('Account ID'),
       folder: z.string().default('INBOX').describe('Folder name'),
