@@ -50,7 +50,12 @@ function isHidden(node: any): boolean {
   if (!node || typeof node.getAttribute !== 'function') return false;
   const style = (node.getAttribute('style') || '').replace(/\s+/g, '').toLowerCase();
   if (!style) return false;
-  return /display:none|visibility:hidden|(?:max-height|font-size|line-height|opacity):0(?![.\d])/.test(style);
+  if (/display:none|visibility:hidden|(?:max-height|opacity):0(?![.\d])/.test(style)) return true;
+  if (!/(?:font-size|line-height):0(?![.\d])/.test(style)) return false;
+  // MJML and inline-block layouts zero the wrapper to remove gaps and size the text again inside.
+  return !Array.from(node.querySelectorAll('[style]') as Iterable<any>).some((child) =>
+    /font-size:\s*(?!0(?![.\d]))[.\d]/i.test(child.getAttribute('style')),
+  );
 }
 
 function buildService(): TurndownService {
