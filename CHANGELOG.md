@@ -10,9 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `imap_save_forward_draft` tool — save a forward of an existing email as a draft without sending (IMAP only, no SMTP required). Supports forwarding with header block, original content quoting, optional HTML content, and original message attachments.
 - Shared helper modules `src/utils/reply-forward-helpers.ts` (message preparation) and `src/utils/html-to-plain-text.ts` (HTML-to-plain-text conversion through mailparser's public `simpleParser` API) used by the new draft tool.
-- `imap_save_reply_draft`: saves a reply as a draft with the original quoted like Outlook's Reply / Reply All (header block, the original's formatted HTML and `<head>` styles, inline images re-attached under their Content-IDs). The original is read on the server, so long threads keep their layout without passing through the caller. An HTML-only reply also gets a generated plain-text part; malformed `cid:` escapes in the original don't stop the draft; `uid` must be a whole number from 1 to 2^32-1. Not in `READ_ONLY_TOOLS`. Never sends. `replyAll` defaults to `false`, like `imap_reply_to_email`; the subject uses the shared `replySubject()` helper, so an existing `Re:`/`AW:` prefix is not stacked (#203); an unknown `timeZone` is rejected with a clear error before any mailbox access.
-- `imap_get_dmarc_report`: read-only tool (in `READ_ONLY_TOOLS`) that decodes DMARC aggregate report attachments (.zip incl. data descriptors, .xml.gz, .xml) into totals, per-report metadata and a cross-report `issues` list. No new dependencies (zlib only). Every input path is bounded: the email's server-reported size is checked before it is downloaded or MIME-parsed (8 MB), then attachments per email (10), email bytes per call (40 MB), attachment size, ZIP entry count, decoded size per report (raw XML, gzip, stored and deflated ZIP entries, checked against both the declared and the actual size), decoded total per call, UIDs per call, and records/issues returned. Record counts must be non-negative safe integers and every total is overflow-checked; a malformed report is returned as an error, never as a pass. The XML is read in one forward pass, so unclosed or unterminated tags cannot make parsing quadratic. No network access other than IMAP. Tests in `tests/dmarc.test.ts`.
-- `ImapService.getAllAttachments()`.
 
 The new tool enables **draft-only workflows** where users can compose forwards without requiring SMTP configuration, allowing fine-grained capability control through `IMAP_MCP_ENABLED_TOOLS`.
 
@@ -21,10 +18,37 @@ The new tool enables **draft-only workflows** where users can compose forwards w
 - `imap_save_forward_draft` converts HTML to plain text through mailparser's public `simpleParser` API (`src/utils/html-to-plain-text.ts`) instead of a direct `html-to-text` dependency. The direct dependency and the `html-to-text`/`domutils` package.json overrides have been removed: no standalone dependency requires `html-to-text` any more (mailparser vendors its own HTML stack), so the `html-to-text` override added upstream for #155 is redundant, and consumer installations no longer inherit the html-to-text/htmlparser2/domutils chain.
 - `imap_save_forward_draft` accepts an optional `timeZone` (IANA name) for the forwarded header's Date line, formatted consistently with `imap_save_reply_draft`, and includes the original message's Cc in the forwarded header block.
 
+### Security
+- Stored credentials are encrypted with AES-256-GCM, which also detects tampering. Credentials saved by older versions (AES-256-CBC) are still read, and are re-encrypted the next time the account store is saved. **Versions 2.5.0 and older cannot read a store after that.** Tests in `tests/account-manager.test.ts`.
+- Setup wizard: in network mode the token exchange always redirects to `/` and sets the cookie from the server's own token. The Tailwind stylesheet is loaded with an integrity hash.
+- Build and install scripts: `npm ci --ignore-scripts`, third-party GitHub Actions pinned to commits, HTTPS-only downloads, and no unpinned npm upgrade in the release job.
+
 ### Fixed
+- Setup wizard: editing an account without typing a new password no longer sends a placeholder password to the mail server. Form labels are linked to their fields for screen readers, and a failure to start the server is reported.
 - `imap_save_forward_draft` attachment diagnostics now report indices that match the actual attachment order (original attachments first, then caller-supplied attachments).
 - When only HTML content is supplied, `imap_save_forward_draft` derives the text/plain part from it so the caller's new message appears in both MIME parts.
 - When mailparser refuses HTML-to-plain-text conversion (for example HTML nested deeper than its 1000-level safety limit), `imap_save_forward_draft` returns an explicit error and saves no draft, instead of generating potentially incorrect plain text from a tag-stripping fallback. Legitimately empty conversions (HTML with no visible text) still produce an empty plain-text part.
+
+## [2.5.0] - 2027-01-01
+
+No tool was renamed or removed. Two new tools, `imap_get_dmarc_report` (read-only) and `imap_save_reply_draft`.
+
+### Added
+- `imap_save_reply_draft` (#235): saves a reply as a draft with the original quoted like Outlook's Reply / Reply All (header block, the original's formatted HTML and `<head>` styles, inline images re-attached under their Content-IDs). The original is read on the server, so long threads keep their layout without passing through the caller. An HTML-only reply also gets a generated plain-text part; malformed `cid:` escapes in the original don't stop the draft; `uid` must be a whole number from 1 to 2^32-1. Not in `READ_ONLY_TOOLS`. Never sends. `replyAll` defaults to `false`, like `imap_reply_to_email`; the subject uses the shared `replySubject()` helper, so an existing `Re:`/`AW:` prefix is not stacked (#203); an unknown `timeZone` is rejected with a clear error before any mailbox access.
+- `imap_get_dmarc_report` (#234): read-only tool (in `READ_ONLY_TOOLS`) that decodes DMARC aggregate report attachments (.zip incl. data descriptors, .xml.gz, .xml) into totals, per-report metadata and a cross-report `issues` list. No new dependencies (zlib only). Every input path is bounded: the email's server-reported size is checked before it is downloaded or MIME-parsed (8 MB), then attachments per email (10), email bytes per call (40 MB), attachment size, ZIP entry count, decoded size per report (raw XML, gzip, stored and deflated ZIP entries, checked against both the declared and the actual size), decoded total per call, UIDs per call, and records/issues returned. Record counts must be non-negative safe integers and every total is overflow-checked; a malformed report is returned as an error, never as a pass. The XML is read in one forward pass, so unclosed or unterminated tags cannot make parsing quadratic. No network access other than IMAP. Tests in `tests/dmarc.test.ts`.
+- `ImapService.getAllAttachments()`.
+
+### Changed
+- imapflow 2.15.2 (#256).
+- nodemailer 11 (#257). Its new address parser rejects malformed addresses instead of guessing one inside them; well-formed `john@example.com` / `John <john@example.com>` are unaffected.
+- Installs straight from Git (`npx github:nikolausm/imap-mcp-server`, MetaMCP) build `dist/` through a `prepare` script (#255).
+
+### Fixed
+- `imap_save_reply_draft`: the text/plain part written from HTML-only new text is no longer Markdown-escaped (#263; `report_2026.pdf` stayed `report\_2026.pdf`). New helper `htmlToPlainText()` in `src/services/html-to-markdown.ts`, shared with the forward drafts of #194.
+
+### Security
+- HTML to Markdown conversion (`imap_get_email` by default, #263) no longer blocks on crafted mail. The DOM parser took time quadratic in nesting depth (10k nested `<div>`s ~1.4 s, 10k nested tables ~4 s, 30k did not finish). Nesting depth and total nesting work are now estimated in one linear pass before parsing; past the limit (256 levels) the body falls back to a linear tag-strip.
+- `normalizeWhitespace()` is linear: a run of spaces not followed by a newline made its regexes quadratic (40k spaces ~5 s, 200k ~2 min), for text/plain bodies too.
 
 ## [2.4.0] - 2026-12-27
 

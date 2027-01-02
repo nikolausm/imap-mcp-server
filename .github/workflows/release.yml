@@ -44,11 +44,15 @@ jobs:
           # dummy token shadows OIDC, so `npm publish` authenticates as
           # anonymous and the registry returns a misleading 404 Not Found.
 
-      - name: Upgrade npm for Trusted Publishing
-        run: npm install -g npm@latest   # ensure npm >= 11.5.1 for OIDC handshake
+      - name: Check npm supports Trusted Publishing
+        # The npm that ships with Node is used as is: nothing unpinned is
+        # downloaded into a job that can publish. OIDC needs npm >= 11.5.1.
+        run: |
+          printf '11.5.1\n%s\n' "$(npm --version)" | sort -V -C \
+            || { echo "::error::npm $(npm --version) is older than 11.5.1"; exit 1; }
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify version consistency
         run: |
@@ -113,7 +117,7 @@ jobs:
 
       - name: Install mcp-publisher
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
+          curl --proto '=https' -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
             | tar -xz mcp-publisher
           ./mcp-publisher --help >/dev/null
 

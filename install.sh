@@ -44,7 +44,7 @@ fi
 
 # Install dependencies
 echo "📦 Installing dependencies..."
-npm install
+npm ci --ignore-scripts
 
 # Build the project
 echo "🔨 Building project..."

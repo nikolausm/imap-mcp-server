@@ -261,21 +261,20 @@ async function updateAndTestAccount(accountId, accountData) {
     document.getElementById('testError').classList.add('hidden');
     
     try {
-        // Test connection with new data
-        const testResponse = await fetch('/api/test-connection', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                ...accountData,
-                // If no password provided, we need to test with existing one
-                password: accountData.password || 'use-existing'
-            })
-        });
-        
-        const testResult = await testResponse.json();
-        
-        if (!testResult.success && accountData.password) {
-            throw new Error(testResult.error || 'Connection test failed');
+        // Test the connection only when a new password was typed: the saved one
+        // is never sent to this page, so there is nothing to test it with here.
+        if (accountData.password) {
+            const testResponse = await fetch('/api/test-connection', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(accountData)
+            });
+            
+            const testResult = await testResponse.json();
+            
+            if (!testResult.success) {
+                throw new Error(testResult.error || 'Connection test failed');
+            }
         }
         
         // Update account
@@ -494,10 +493,10 @@ async function editAccount(accountId) {
         // Add cancel edit button
         const backButton = document.querySelector('#credentialsForm button[onclick="goToStep(1)"]');
         backButton.innerHTML = '<span class="mr-2">✕</span>Cancel';
-        backButton.onclick = () => {
+        backButton.onclick = async () => {
             window.editingAccountId = null;
             document.getElementById('accountForm').onsubmit = handleAccountSubmit;
-            viewAccounts();
+            await viewAccounts();
         };
         
     } catch (error) {
@@ -511,7 +510,7 @@ async function removeAccount(accountId) {
     
     try {
         await fetch(`/api/accounts/${accountId}`, { method: 'DELETE' });
-        viewAccounts(); // Refresh list
+        await viewAccounts(); // Refresh list
     } catch (error) {
         alert('Failed to remove account: ' + error.message);
     }

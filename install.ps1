@@ -48,7 +48,7 @@ if (Test-Path "$installDir\.git") {
 
 # Install dependencies
 Write-Host "📦 Installing dependencies..." -ForegroundColor Green
-npm install
+npm ci --ignore-scripts
 
 # Build the project
 Write-Host "🔨 Building project..." -ForegroundColor Green

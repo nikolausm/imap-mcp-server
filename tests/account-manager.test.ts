@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
+import { createCipheriv, randomBytes } from 'crypto';
 
 // Mock the file system for tests
 vi.mock('fs', async () => {
@@ -99,6 +100,47 @@ describe('AccountManager', () => {
       });
 
       expect(fs.writeFile).toHaveBeenCalled();
+    });
+
+    it('stores new passwords with AES-256-GCM and rejects a tampered value', async () => {
+      const manager = new AccountManager();
+      const { id } = await manager.addAccount({
+        name: 'Test', host: 'imap.test.com', port: 993, user: 'u', password: 'pässword$$', tls: true,
+      });
+      const [saved] = JSON.parse(vi.mocked(fs.writeFile).mock.calls[0][1] as string);
+      expect(saved.password).toMatch(/^gcm:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/);
+      expect(manager.getAccount(id)?.password).toBe('pässword$$');
+
+      const last = saved.password.at(-1);
+      saved.password = saved.password.slice(0, -1) + (last === '0' ? '1' : '0');
+      vi.mocked(readFileSync).mockImplementation((file) =>
+        String(file).endsWith('.key') ? mockEncryptionKey : JSON.stringify([saved]));
+      expect(() => new AccountManager().getAccount(id)).toThrow();
+    });
+
+    it('reads AES-256-CBC passwords from older versions and upgrades them on save', async () => {
+      const legacy = (text: string) => {
+        const iv = randomBytes(16);
+        const cipher = createCipheriv('aes-256-cbc', Buffer.from(mockEncryptionKey, 'hex'), iv);
+        return `${iv.toString('hex')}:${cipher.update(text, 'utf8', 'hex')}${cipher.final('hex')}`;
+      };
+      const base = { host: 'imap.test.com', port: 993, user: 'u', tls: true };
+      const stored = [
+        { ...base, id: 'old', name: 'Old', password: legacy('imap-old'), smtp: { host: 's', port: 465, password: legacy('smtp-old') } },
+        { ...base, id: 'broken', name: 'Broken', password: 'zz:zz' },
+      ];
+      vi.mocked(readFileSync).mockImplementation((file) =>
+        String(file).endsWith('.key') ? mockEncryptionKey : JSON.stringify(stored));
+
+      const manager = new AccountManager();
+      expect(manager.getAccount('old')).toMatchObject({ password: 'imap-old', smtp: { password: 'smtp-old' } });
+
+      await manager.addAccount({ ...base, name: 'New', password: 'new' });
+      const saved = JSON.parse(vi.mocked(fs.writeFile).mock.calls[0][1] as string);
+      expect(saved[0].password).toMatch(/^gcm:/);
+      expect(saved[0].smtp.password).toMatch(/^gcm:/);
+      expect(saved[1].password).toBe('zz:zz');
+      expect(manager.getAccount('old')).toMatchObject({ password: 'imap-old', smtp: { password: 'smtp-old' } });
     });
 
     it('should encrypt password when storing', async () => {

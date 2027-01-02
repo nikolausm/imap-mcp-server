@@ -116,34 +116,208 @@ function buildService(): TurndownService {
   return td;
 }
 
-// Module singleton: rules are static, the service is stateless across conversions.
+// Module singletons: rules are static, the services are stateless across conversions.
 const service = buildService();
 
+// For text/plain parts we write ourselves (reply/forward drafts): same rules, but no Markdown
+// escaping, so `my_file.pdf` and `2 * 3` stay literal instead of becoming `my\_file.pdf`.
+const plainService = buildService();
+plainService.escape = (text: string) => text;
+
 /**
- * Convert an HTML email body to compact Markdown.
- * Returns '' for empty/whitespace-only input. Never throws on conversion failure: on error it
- * falls back to a crude tag-strip so the caller always gets readable text.
+ * Deepest element nesting the HTML parser would build, estimated in one linear pass.
+ *
+ * Why: the DOM parser behind Turndown takes time quadratic in nesting depth (10k nested
+ * <div>s ~1.4 s, 10k nested tables ~4 s, 30k did not finish), and imap_get_email converts
+ * untrusted mail by default, so one crafted message could block the server. Real mail, even
+ * heavy layout-table newsletters, stays far below MAX_NESTING_DEPTH.
+ *
+ * Elements that never nest (void elements, self-closed tags) and elements whose end tag is
+ * implied (p, li, td, ...) are not counted, so unclosed <p> runs do not trip the limit. Raw-text
+ * elements (script, style, ...) and comments are skipped. Returns true as soon as `limit` or
+ * MAX_NESTING_WORK is exceeded.
  */
-export function htmlToMarkdown(html: string | null | undefined): string {
+const VOID_ELEMENTS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source',
+  'track', 'wbr', 'keygen', 'frame', 'basefont', 'bgsound', 'command', 'image',
+]);
+const IMPLIED_END = new Set([
+  'p', 'li', 'dt', 'dd', 'tr', 'td', 'th', 'thead', 'tbody', 'tfoot', 'option', 'optgroup',
+  'colgroup', 'caption', 'rt', 'rp', 'rb', 'rtc', 'html', 'head', 'body',
+]);
+const RAW_TEXT = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']);
+
+export const MAX_NESTING_DEPTH = 256;
+/**
+ * Upper bound for the sum of the nesting depth at every counted opening tag, i.e. roughly the
+ * parser's work. Stops many stacks just under MAX_NESTING_DEPTH in one body (400 stacks of 255
+ * nested divs took ~2 s). A heavy real newsletter (a few thousand elements, depth 20-40) stays
+ * around 10^5.
+ */
+export const MAX_NESTING_WORK = 2_000_000;
+
+export function exceedsNestingDepth(html: string, limit: number = MAX_NESTING_DEPTH): boolean {
+  const lower = html.toLowerCase();
+  const n = lower.length;
+  let depth = 0;
+  let work = 0;
+  let i = lower.indexOf('<');
+  while (i !== -1 && i < n - 1) {
+    const next = lower.charCodeAt(i + 1);
+    if (lower.startsWith('<!--', i)) {
+      const end = lower.indexOf('-->', i + 4);
+      if (end === -1) return false;
+      i = lower.indexOf('<', end + 3);
+      continue;
+    }
+    if (next === 0x21 /* ! */ || next === 0x3f /* ? */) {
+      const end = lower.indexOf('>', i + 2);
+      if (end === -1) return false;
+      i = lower.indexOf('<', end + 1);
+      continue;
+    }
+    const closing = next === 0x2f; /* / */
+    let j = closing ? i + 2 : i + 1;
+    const nameStart = j;
+    while (j < n) {
+      const c = lower.charCodeAt(j);
+      const isNameChar = (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x3a;
+      if (!isNameChar) break;
+      j++;
+    }
+    const first = lower.charCodeAt(nameStart);
+    if (j === nameStart || !(first >= 0x61 && first <= 0x7a)) {
+      // Not a tag ("<" in text, "< b", "<3"): the parser treats it as text.
+      i = lower.indexOf('<', i + 1);
+      continue;
+    }
+    const name = lower.slice(nameStart, j);
+    const end = lower.indexOf('>', j);
+    if (end === -1) return false; // unterminated tag: nothing after it becomes an element
+    if (closing) {
+      if (!VOID_ELEMENTS.has(name) && !IMPLIED_END.has(name) && depth > 0) depth--;
+      i = lower.indexOf('<', end + 1);
+      continue;
+    }
+    const selfClosed = lower.charCodeAt(end - 1) === 0x2f;
+    if (RAW_TEXT.has(name)) {
+      if (name === 'plaintext') return false;
+      const close = lower.indexOf('</' + name, end + 1);
+      if (close === -1) return false;
+      i = lower.indexOf('<', close + 2);
+      continue;
+    }
+    if (!selfClosed && !VOID_ELEMENTS.has(name) && !IMPLIED_END.has(name)) {
+      depth++;
+      work += depth;
+      if (depth > limit || work > MAX_NESTING_WORK) return true;
+    }
+    i = lower.indexOf('<', end + 1);
+  }
+  return false;
+}
+
+const BLOCK_END = /<\/?(?:p|div|br|tr|li|h[1-6]|table|blockquote|section|article|header|footer|ul|ol)\b[^>]*>/gi;
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+
+/**
+ * Linear-time fallback for HTML the DOM parser must not see (too deeply nested) or that it
+ * failed on: drops script/style/head/title/noscript blocks and comments, turns block tags
+ * into line breaks, strips the remaining tags and decodes the common entities.
+ */
+export function stripHtmlLinear(html: string): string {
+  const lower = html.toLowerCase();
+  let out = '';
+  let pos = 0;
+  let i = lower.indexOf('<');
+  while (i !== -1) {
+    let skipTo = -1;
+    if (lower.startsWith('<!--', i)) {
+      const end = lower.indexOf('-->', i + 4);
+      skipTo = end === -1 ? lower.length : end + 3;
+    } else {
+      const m = /^<(script|style|head|title|noscript)\b/.exec(lower.slice(i, i + 12));
+      if (m) {
+        const close = lower.indexOf('</' + m[1], i + 1);
+        if (close === -1) {
+          skipTo = lower.length;
+        } else {
+          const gt = lower.indexOf('>', close);
+          skipTo = gt === -1 ? lower.length : gt + 1;
+        }
+      }
+    }
+    if (skipTo !== -1) {
+      out += html.slice(pos, i) + '\n';
+      pos = skipTo;
+      i = lower.indexOf('<', skipTo);
+    } else {
+      i = lower.indexOf('<', i + 1);
+    }
+  }
+  out += html.slice(pos);
+  return out
+    .replace(BLOCK_END, '\n')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/gi, (_m, e: string) => ENTITIES[e.toLowerCase()] ?? _m);
+}
+
+function convert(td: TurndownService, html: string | null | undefined): string {
   if (!html || !html.trim()) return '';
+  if (exceedsNestingDepth(html)) return normalizeWhitespace(stripHtmlLinear(html));
   let md: string;
   try {
-    md = service.turndown(html);
+    md = td.turndown(html);
   } catch {
     // Defensive fallback: strip tags so a converter bug never blanks the body entirely.
-    md = html.replace(/<[^>]+>/g, ' ');
+    md = stripHtmlLinear(html);
   }
   return normalizeWhitespace(md);
 }
 
-/** Collapse invisible spacer chars, NBSP, and excess blank lines; trim each line. */
+/**
+ * Convert an HTML email body to compact Markdown.
+ * Returns '' for empty/whitespace-only input. Never throws on conversion failure: on error, or
+ * for HTML nested deeper than MAX_NESTING_DEPTH, it falls back to a linear tag-strip so the
+ * caller always gets readable text in bounded time.
+ */
+export function htmlToMarkdown(html: string | null | undefined): string {
+  return convert(service, html);
+}
+
+/**
+ * Like htmlToMarkdown, but without Markdown escaping: for text/plain parts of messages we
+ * compose (reply/forward drafts), where `my_file.pdf` must not become `my\_file.pdf`.
+ */
+export function htmlToPlainText(html: string | null | undefined): string {
+  return convert(plainService, html);
+}
+
+/** Drop trailing spaces/tabs of one line, in linear time. */
+function trimLineEnd(line: string): string {
+  let end = line.length;
+  while (end > 0) {
+    const c = line.charCodeAt(end - 1);
+    if (c !== 0x20 && c !== 0x09) break;
+    end--;
+  }
+  return end === line.length ? line : line.slice(0, end);
+}
+
+/**
+ * Collapse invisible spacer chars, NBSP, and excess blank lines; trim each line's end.
+ *
+ * Linear time on purpose: the earlier `/[ \t]+\n/` and `/[ \t]+$/` regexes re-scanned a run of
+ * spaces from every start position, so a body with a long run of spaces not followed by a
+ * newline (40k spaces ~5 s, 200k ~2 min) blocked the server.
+ */
 export function normalizeWhitespace(text: string): string {
-  let t = text.replace(INVISIBLE, '').replace(NBSP, ' ');
-  t = t.replace(/[ \t]+\n/g, '\n');
-  t = t.replace(/\n{3,}/g, '\n\n');
-  t = t
+  const t = text.replace(INVISIBLE, '').replace(NBSP, ' ');
+  return t
     .split('\n')
-    .map((line) => line.replace(/[ \t]+$/g, ''))
-    .join('\n');
-  return t.trim();
+    .map(trimLineEnd)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
