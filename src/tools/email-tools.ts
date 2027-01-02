@@ -5,13 +5,14 @@ import { SmtpService } from '../services/smtp-service.js';
 import { selectSearchFolders } from '../utils/search-folders.js';
 import { parseSerializedArray } from '../utils/array-input.js';
 import { mergeBcc } from '../utils/default-bcc.js';
+import { composeForwardBody } from '../utils/reply-forward-helpers.js';
 import { allowedFromAddresses, resolveFrom } from '../utils/send-as.js';
 import { buildReferences, buildReplyRecipients, extraRecipients } from '../utils/reply-headers.js';
 import { assertTimeZone, buildQuotedReply, isValidUid, MAX_IMAP_UID, newMessageText, referencedCids } from '../utils/reply-quote.js';
 import { appendMoveLog, getMoveLogPath, type MoveLogRow } from '../utils/move-log.js';
 import { checkMoveTarget } from '../utils/move-policy.js';
 import { forwardSubject, replySubject } from '../utils/subject-prefix.js';
-import type { EmailAttachment, EmailMessage, ImapAccount, SentSaveResult } from '../types/index.js';
+import type { EmailAttachment, EmailComposer, EmailMessage, ImapAccount, SentSaveResult } from '../types/index.js';
 import { z } from 'zod';
 import { basename, join } from 'path';
 import { randomBytes } from 'crypto';
@@ -70,7 +71,7 @@ type AttachmentDiagnostic = {
   filename: string;
   contentType: string;
   size: number;
-  source: 'content' | 'path';
+  source: 'content' | 'path' | 'original';
   contentDisposition: 'attachment' | 'inline';
   cid?: string;
 };
@@ -95,6 +96,48 @@ function decodeStrictBase64(value: string, index: number): Buffer {
     throw new Error(`Invalid attachment at index ${index}: content is not valid base64`);
   }
   return Buffer.from(normalized, 'base64');
+}
+
+/**
+ * Convert mailparser attachment format (from getOriginalAttachments) to EmailAttachment
+ * format expected by MailComposer/nodemailer.
+ * Preserves contentDisposition (inline/attachment) and cid for CID references.
+ */
+export function toEmailAttachments(
+  attachments: Array<{
+    filename: string;
+    content: Buffer;
+    contentType: string;
+    contentDisposition?: string;
+    contentId?: string;
+    cid?: string;
+    size: number;
+  }>
+): EmailAttachment[] {
+  if (!attachments || attachments.length === 0) {
+    return [];
+  }
+
+  return attachments.map(att => {
+    const contentDisposition = att.contentDisposition === 'inline' ? 'inline' : 'attachment';
+    const cid = att.cid || (att.contentId ? att.contentId.replace(/^<|>$/g, '') : undefined);
+
+    const result: EmailAttachment = {
+      filename: att.filename,
+      content: att.content,
+      contentType: att.contentType,
+    };
+
+    // Only include optional fields if they have meaningful values
+    if (contentDisposition === 'inline') {
+      result.contentDisposition = 'inline';
+    }
+    if (cid) {
+      result.cid = cid;
+    }
+
+    return result;
+  });
 }
 
 export async function normalizeAttachments(atts?: AttachmentInput[]): Promise<NormalizedAttachments> {
@@ -1451,6 +1494,113 @@ export function emailTools(
           messageId,
           ...sentSaveFields(sentSave),
           message: `Email forwarded successfully${sentSaveSuffix(sentSave)}`,
+        }, null, 2)
+      }]
+    };
+  });
+
+  // Save forward draft tool
+  server.registerTool('imap_save_forward_draft', {
+    description: 'Save a forward of an existing email as a draft in the Drafts folder (no send, IMAP only). Forwards the message to specified recipients with conventional forwarded-message header block, optionally includes quoted original content, and optionally includes original message attachments. Additional attachments can also be supplied. Account defaultBcc addresses are applied when configured. Use this when the user wants to compose a forward as a draft without sending.',
+    inputSchema: {
+      ...accountSelector,
+      from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
+      folder: z.string().default('INBOX').describe('Folder containing the original email'),
+      uid: z.coerce.number().int().min(1).max(MAX_IMAP_UID).describe('UID of the email to forward (a positive whole number)'),
+      to: addressList('to', 'Forward to email address(es). Either an array of addresses or a single comma-separated string.').nonoptional(),
+      text: z.string().optional().describe('Additional text to include'),
+      html: z.string().optional().describe('HTML additional content'),
+      body: z.string().optional().describe("Alias for 'text' (backward-compat)"),
+      bcc: bccSchema,
+      includeQuotedOriginal: z.boolean().default(true).describe('Include quoted original message content'),
+      timeZone: z.string().optional().describe('IANA time zone for the "Date:" line of the forwarded header, e.g. "America/New_York" (default: this machine\'s time zone). An unknown zone is rejected.'),
+      includeAttachments: z.boolean().default(true).describe('Include attachments from the original message in the forward draft.'),
+      attachments: z.array(attachmentSchema).optional().describe('Additional email attachments'),
+      draftFolder: z.string().optional().describe('Override the Drafts folder name (defaults to auto-detected Drafts folder)'),
+    }
+  }, async ({ accountId: rawAccountId, accountName, from, folder, uid, to, text, html, body, bcc, includeQuotedOriginal, timeZone, includeAttachments, draftFolder, attachments }) => {
+    const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
+    const account = await accountManager.getAccount(accountId);
+    if (!account) {
+      throw new Error(`Account ${accountId} not found`);
+    }
+    if (!isValidUid(uid)) {
+      throw new Error(`Invalid uid ${JSON.stringify(uid)}: must be a whole number from 1 to ${MAX_IMAP_UID}.`);
+    }
+
+    assertTimeZone(timeZone);
+    const resolvedFrom = resolveFrom(account, from);
+    const originalEmail = await imapService.getEmailContentForDraft(accountId, folder, uid);
+    const normalizedAttachments = await normalizeAttachments(attachments as AttachmentInput[] | undefined);
+    const { text: forwardText, html: forwardHtml } = await composeForwardBody(
+      text ?? body,
+      html,
+      originalEmail,
+      includeQuotedOriginal,
+      timeZone
+    );
+
+    // Handle original attachments if requested
+    let allAttachments: EmailAttachment[] = [...(normalizedAttachments.attachments || [])];
+    let allDiagnostics: AttachmentDiagnostic[] = [...(normalizedAttachments.diagnostics || [])];
+
+    if (includeAttachments && originalEmail.attachments?.length) {
+      const originalAttachments = await imapService.getOriginalAttachments(accountId, folder, uid);
+      const forwardedOriginalAttachments = toEmailAttachments(originalAttachments);
+      // Original attachments are prepended to the MIME parts, so diagnostic
+      // indices must reflect that actual order: originals first (0..m-1),
+      // then the caller-supplied attachments shifted by m.
+      const originalCount = forwardedOriginalAttachments.length;
+      allAttachments = [...forwardedOriginalAttachments, ...allAttachments];
+      allDiagnostics = [
+        ...originalAttachments.map((att, index): AttachmentDiagnostic => ({
+          index,
+          filename: att.filename,
+          contentType: att.contentType,
+          size: att.size,
+          source: 'original' as const,
+          contentDisposition: att.contentDisposition === 'inline' ? 'inline' : 'attachment',
+          cid: att.cid,
+        })),
+        ...allDiagnostics.map((diagnostic) => ({ ...diagnostic, index: diagnostic.index + originalCount })),
+      ];
+    }
+
+    const emailComposer: EmailComposer = {
+      from: resolvedFrom,
+      to,
+      subject: forwardSubject(originalEmail.subject),
+      text: forwardText,
+      html: forwardHtml,
+      cc: undefined,
+      bcc: resolveBcc(account, bcc),
+      replyTo: undefined,
+      inReplyTo: undefined, // Forward typically doesn't use In-Reply-To
+      references: undefined, // Forward typically doesn't use References to avoid threading
+      attachments: allAttachments.length > 0 ? allAttachments : undefined,
+    };
+
+    const rawMessage = await smtpService.composeRaw(account, emailComposer);
+    const destinationFolder = draftFolder ?? await imapService.findDraftsFolder(accountId);
+    if (!destinationFolder) {
+      throw new Error('No Drafts folder found. Tried: Drafts, Draft, INBOX.Drafts, INBOX.Draft, [Gmail]/Drafts. Pass `draftFolder` to override.');
+    }
+
+    const appended = await imapService.appendMessage(accountId, destinationFolder, rawMessage, ['\\Draft', '\\Seen']);
+    if (!appended) {
+      throw new Error(`Failed to append forward draft to folder "${destinationFolder}"`);
+    }
+
+    // Return combined diagnostics
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          success: true,
+          folder: destinationFolder,
+          attachmentCount: allDiagnostics.length,
+          attachmentDiagnostics: allDiagnostics,
+          message: `Forward draft saved to "${destinationFolder}"`,
         }, null, 2)
       }]
     };

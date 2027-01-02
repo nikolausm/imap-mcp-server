@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `imap_save_forward_draft` tool — save a forward of an existing email as a draft without sending (IMAP only, no SMTP required). Supports forwarding with header block, original content quoting, optional HTML content, and original message attachments.
+- Shared helper modules `src/utils/reply-forward-helpers.ts` (message preparation) and `src/utils/html-to-plain-text.ts` (HTML-to-plain-text conversion through mailparser's public `simpleParser` API) used by the new draft tool.
+
+The new tool enables **draft-only workflows** where users can compose forwards without requiring SMTP configuration, allowing fine-grained capability control through `IMAP_MCP_ENABLED_TOOLS`.
+
+### Changed
+- `imap_save_forward_draft` prefixes the subject with the shared `forwardSubject()` helper (recognizes Fwd:/FW:/WG: in any case), consistent with `imap_forward_email`.
+- `imap_save_forward_draft` converts HTML to plain text through mailparser's public `simpleParser` API (`src/utils/html-to-plain-text.ts`) instead of a direct `html-to-text` dependency. The direct dependency and the `html-to-text`/`domutils` package.json overrides have been removed: no standalone dependency requires `html-to-text` any more (mailparser vendors its own HTML stack), so the `html-to-text` override added upstream for #155 is redundant, and consumer installations no longer inherit the html-to-text/htmlparser2/domutils chain.
+- `imap_save_forward_draft` accepts an optional `timeZone` (IANA name) for the forwarded header's Date line, formatted consistently with `imap_save_reply_draft`, and includes the original message's Cc in the forwarded header block.
+
 ### Security
 - Stored credentials are encrypted with AES-256-GCM, which also detects tampering. Credentials saved by older versions (AES-256-CBC) are still read, and are re-encrypted the next time the account store is saved. **Versions 2.5.0 and older cannot read a store after that.** Tests in `tests/account-manager.test.ts`.
 - Setup wizard: in network mode the token exchange always redirects to `/` and sets the cookie from the server's own token. The Tailwind stylesheet is loaded with an integrity hash.
@@ -14,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Setup wizard: editing an account without typing a new password no longer sends a placeholder password to the mail server. Form labels are linked to their fields for screen readers, and a failure to start the server is reported.
+- `imap_save_forward_draft` attachment diagnostics now report indices that match the actual attachment order (original attachments first, then caller-supplied attachments).
+- When only HTML content is supplied, `imap_save_forward_draft` derives the text/plain part from it so the caller's new message appears in both MIME parts.
+- When mailparser refuses HTML-to-plain-text conversion (for example HTML nested deeper than its 1000-level safety limit), `imap_save_forward_draft` returns an explicit error and saves no draft, instead of generating potentially incorrect plain text from a tag-stripping fallback. Legitimately empty conversions (HTML with no visible text) still produce an empty plain-text part.
 
 ## [2.5.0] - 2027-01-01
 

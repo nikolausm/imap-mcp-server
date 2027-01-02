@@ -11,9 +11,7 @@ let sendEmailHandler: Function;
 
 const mockServer = {
   registerTool: vi.fn((name: string, _schema: any, handler: Function) => {
-    if (name === 'imap_send_email') {
-      sendEmailHandler = handler;
-    }
+    if (name === 'imap_send_email') sendEmailHandler = handler;
   }),
 };
 

@@ -748,6 +748,32 @@ sending, drafts, replies, and forwards.
   - includeAttachments: Include original attachments (default: true)
   ```
 
+- **imap_save_forward_draft**: Save a forward of an existing email as a draft in the Drafts folder (IMAP only, no SMTP required). Forwards the message to specified recipients with conventional forwarded-message header block. New content appears first, followed by forwarded message header and original content when `includeQuotedOriginal` is true.
+  ```
+  Parameters:
+  - accountId: Account ID
+  - from: Sender identity (optional). Must match the account email/login or an address configured in `allowedFrom`.
+  - folder: Folder containing the original email (default: INBOX)
+  - uid: UID of the email to forward
+  - to: Forward to email address(es)
+  - text: Additional text to include (optional)
+  - html: HTML additional content (optional)
+  - body: Alias for 'text' (backward-compat)
+  - bcc: BCC recipients (optional; merged with account defaultBcc)
+  - includeQuotedOriginal: Include quoted original message content (default: true)
+  - timeZone: IANA time zone for the "Date:" line of the forwarded header (optional; an unknown zone is rejected)
+  - includeAttachments: Include attachments from the original message in the forward draft (default: true; set to false to opt out)
+  - attachments: Array of additional attachments (optional, same shape as imap_send_email, merged with original attachments when includeAttachments is true)
+  - draftFolder: Override the Drafts folder name (optional)
+  ```
+
+`imap_save_forward_draft` is **IMAP-only** and does not require SMTP configuration. It works with accounts that have no SMTP server configured, making it ideal for draft-only workflows where you want to compose forwards without sending them automatically.
+
+Example allowlist configuration for draft-only access (excludes all send functionality):
+```
+imap_search_emails,imap_get_email,imap_get_latest_emails,imap_save_forward_draft,imap_save_draft
+```
+
 ### Folder Operations
 
 - **imap_list_folders**: List all folders

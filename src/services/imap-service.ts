@@ -104,6 +104,10 @@ interface ConnectionState {
   isConnected: boolean;
 }
 
+// mailparser option missing from @types/mailparser; used like upstream's
+// getReplyQuoteSource, which passes it with a cast.
+type ParserOptions = NonNullable<Parameters<typeof simpleParser>[1]> & { keepCidLinks?: boolean };
+
 interface EmailContentOptions {
   includeAttachmentText?: boolean;
   maxAttachmentTextBytes?: number;
@@ -114,6 +118,17 @@ interface EmailContentOptions {
   bodyFormat?: EmailBodyFormat;
   // Minimum length of a text/plain part to treat it as the substantive body (markdown/auto).
   markdownThreshold?: number;
+  // Draft composition: use skipHtmlToText:true to preserve genuine text/plain
+  // and get clean textAsHtml. Internal only, not exposed as MCP parameter.
+  skipHtmlToText?: boolean;
+  // Draft composition only: also expose mailparser's textAsHtml on the returned
+  // EmailContent. Default false so normal retrieval never carries an additional
+  // (uncapped) HTML copy of the message across the MCP boundary.
+  includeTextAsHtml?: boolean;
+  // Draft composition only: keep cid: image references in htmlContent instead of
+  // inlining them as data: URIs, so quoted HTML can reference the forwarded inline
+  // attachments (matches upstream's reply-draft quoting). Default false.
+  keepCidLinks?: boolean;
 }
 
 /**
@@ -794,6 +809,19 @@ export class ImapService {
   }
 
   /**
+   * Get email content for draft composition with skipHtmlToText: true parsing.
+   * This preserves genuine text/plain parts and provides clean textAsHtml for quoting.
+   * Internal only — not exposed as MCP parameter.
+   */
+  async getEmailContentForDraft(
+    accountId: string,
+    folderName: string,
+    uid: number
+  ): Promise<EmailContent> {
+    return this.getEmailContent(accountId, folderName, uid, { bodyFormat: 'html', skipHtmlToText: true, includeTextAsHtml: true, keepCidLinks: true });
+  }
+
+  /**
    * Parse a raw RFC822 source Buffer with mailparser and render body/header
    * fields according to `options`. Used by both `getEmailContent` (single
    * message) and the includeBody paths in `searchEmails`/`getLatestEmails`/
@@ -818,9 +846,14 @@ export class ImapService {
       bodyFormat = 'markdown',
       markdownThreshold = 200,
       bodyMaxLength,
+      skipHtmlToText = false,
+      includeTextAsHtml = false,
+      keepCidLinks = false,
     } = options;
 
-    const parsed = await simpleParser(source);
+    const parserOptions: ParserOptions = { skipHtmlToText };
+    if (keepCidLinks) parserOptions.keepCidLinks = true;
+    const parsed = await simpleParser(source, parserOptions);
     const flagArray = Array.from(flags || []) as string[];
 
     const cap = (s: string | undefined): string | undefined => {
@@ -885,6 +918,10 @@ export class ImapService {
       }
     }
 
+    // textAsHtml is only exposed on the draft-composition path (includeTextAsHtml);
+    // normal retrieval must not carry an additional uncapped HTML copy of the message.
+    const textAsHtml = includeTextAsHtml ? parsed.textAsHtml : undefined;
+
     return {
       uid,
       date: parsed.date || new Date(),
@@ -904,6 +941,7 @@ export class ImapService {
       textContent,
       htmlContent,
       markdownContent,
+      textAsHtml,
       bodyFormat,
       attachments: await Promise.all((parsed.attachments || []).map(async (att: any) => {
         const filename = att.filename || 'unknown';
@@ -1107,6 +1145,64 @@ export class ImapService {
         date: parsed.date instanceof Date ? parsed.date : undefined,
         inline,
       };
+    } finally {
+      if (lock) {
+        lock.release();
+      }
+    }
+  }
+
+
+  /**
+   * Get all attachments from a message in a single fetch/parse pass.
+   * Preserves all mailparser attachment metadata including contentDisposition
+   * and contentId/cid for inline attachments.
+   *
+   * Used internally by the forward-draft tool to safely copy the original
+   * message's attachments without filename-based ambiguity.
+   */
+  async getOriginalAttachments(
+    accountId: string,
+    folderName: string,
+    uid: number
+  ): Promise<
+    Array<{
+      filename: string;
+      content: Buffer;
+      contentType: string;
+      contentDisposition?: string;
+      contentId?: string;
+      cid?: string;
+      size: number;
+    }>
+  > {
+    const client = await this.ensureConnected(accountId);
+
+    let lock;
+    try {
+      lock = await client.getMailboxLock(folderName);
+
+      const source = await client.fetchOne(uid, { source: true }, { uid: true });
+
+      if (!source || !source.source) {
+        throw new Error(`Email with UID ${uid} not found`);
+      }
+
+      const parsed = await simpleParser(source.source);
+
+      // Normalize contentId: mailparser may include angle brackets
+      const normalizeCid = (value: string | undefined): string | undefined =>
+        value ? value.trim().replace(/^<|>$/g, '') : undefined;
+
+      return (parsed.attachments || []).map((att: any) => ({
+        filename: att.filename || 'unknown',
+        content: att.content,
+        contentType: att.contentType || 'application/octet-stream',
+        contentDisposition: att.contentDisposition,
+        contentId: att.contentId,
+        cid: normalizeCid(att.cid || att.contentId),
+        size: att.size || 0,
+      }));
     } finally {
       if (lock) {
         lock.release();
